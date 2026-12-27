@@ -1,0 +1,42 @@
+{
+  "name": "kex",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cross-platform native terminal and coding-agent collaboration workbench built on kuaw",
+  "engines": {
+    "node": ">=24"
+  },
+  "kuaw": {
+    "title": "Kex",
+    "appId": "dev.kuaw.kex",
+    "width": 1240,
+    "height": 800,
+    "extensions": [
+      "pty",
+      "keychain"
+    ]
+  },
+  "scripts": {
+    "dev": "node scripts/kuaw.mjs dev .",
+    "build:macos": "node scripts/kuaw.mjs build . --target macos",
+    "build:windows": "node scripts/kuaw.mjs build . --target windows",
+    "build:linux": "node scripts/kuaw.mjs build . --target linux",
+    "release:macos": "node scripts/kuaw.mjs release . --target macos --arch universal",
+    "release:windows": "node scripts/kuaw.mjs release . --target windows",
+    "release:linux": "node scripts/kuaw.mjs release . --target linux",
+    "typecheck": "node scripts/typecheck.mjs",
+    "test": "node scripts/typecheck.mjs && node tests/e2e.mjs"
+  },
+  "dependencies": {
+    "@kuaw/ui": "^0.7.0",
+    "@kuaw/vue": "^0.7.0",
+    "vue": "3.5.48"
+  },
+  "devDependencies": {
+    "@kuaw/cli": "^0.7.0",
+    "@types/node": "24.19.5",
+    "typescript": "5.9.3",
+    "vue-tsc": "3.4.4"
+  }
+}

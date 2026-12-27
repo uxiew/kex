@@ -1,0 +1,58 @@
+name: Kex CI & Multi-Platform Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify-and-build:
+    name: Typecheck, ASan E2E & Cross-Platform Single-File Binaries
+    runs-on: macos-15
+    env:
+      KUAW_BUILD_DIR: /tmp/kuaw-build
+    steps:
+      - name: Checkout uxiew/kuaw framework
+        uses: actions/checkout@v4
+        with:
+          repository: uxiew/kuaw
+          path: kuaw
+
+      - name: Checkout uxiew/kex
+        uses: actions/checkout@v4
+        with:
+          path: kex
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Setup Zig 0.17 cross-compiler
+        uses: mlugg/setup-zig@v2
+        with:
+          version: master
+          use-cache: true
+
+      - name: Install kuaw workspace dependencies
+        working-directory: kuaw
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Kex vue-tsc typecheck & ASan + UBSan E2E suite
+        working-directory: kex
+        run: |
+          node scripts/typecheck.mjs
+          node tests/e2e.mjs
+
+      - name: Cross-compile single-file Kex binaries (macOS / Windows / Linux)
+        working-directory: kex
+        run: |
+          node scripts/kuaw.mjs build . --target macos --out /tmp/kuaw-build/dist/kex-macos-arm64
+          node scripts/kuaw.mjs build . --target windows --out /tmp/kuaw-build/dist/kex-windows-x64.exe
+          node scripts/kuaw.mjs build . --target linux --arch x64 --out /tmp/kuaw-build/dist/kex-linux-x64
+          ls -lh /tmp/kuaw-build/dist/kex-*
