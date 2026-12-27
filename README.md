@@ -1,6 +1,6 @@
 # Kex
 
-基于 `kuaw`（`uxiew/kuaw`）构建的跨平台原生终端与多编程智能体（Claude Code / Codex / Gemini CLI）协作工作台，架构对齐 Superlogical Rex 与 Nex，桌面三端打包产物均为**零非系统动态库依赖的 `~1.38 MB` 级单文件可执行程序**。
+基于 `kuaw`（`uxiew/kuaw`）构建的跨平台原生终端与多编程智能体（Claude Code / Codex / Gemini CLI）协作工作台，架构对齐 Superlogical Rex 与 Nex，桌面三端打包产物均为**零非系统动态库依赖的 `2～3 MB` 的单文件可执行程序**。
 
 ## 核心特性
 
@@ -16,9 +16,9 @@
 
 | 平台目标 | 单文件可执行体积 | 动态库依赖 |
 | --- | --- | --- |
-| **macOS `arm64`** | **`1.39 MB`** (`1,458,240 B`) | 仅系统自带 AppKit / CoreText / ImageIO / QuartzCore |
-| **Linux `x64`** | **`1.38 MB`** (`1,450,768 B`) | 仅 `glibc 2.28`（GTK4 运行时 `dlopen`） |
-| **Windows `x64`** | **`1.55 MB`** (`1,628,160 B`) | 仅 Win10+ 系统自带 Direct2D / DirectWrite / Win32 DLL |
+| **macOS `arm64`** | **`2.16 MB`** (`2,269,760 B`) | 仅系统自带 AppKit / CoreText / ImageIO / QuartzCore |
+| **Linux `x64`** | **`2.80 MB`** (`2,936,960 B`) | 仅 `glibc 2.28`（GTK4 运行时 `dlopen`） |
+| **Windows `x64`** | **`2.92 MB`** (`3,065,344 B`) | 仅 Win10+ 系统自带 Direct2D / DirectWrite / Win32 DLL |
 
 ## 快速上手
 

@@ -2,7 +2,7 @@
 // 1. 四合一外部终端主题解析器（Ghostty / iTerm2 .itermcolors / Nex JSON / Windows Terminal JSON）；
 // 2. 三级拓扑（Session -> Window Tab -> Block Pane）+ 外部 bin/kex & bin/rex CLI 实时分屏编排、Zoomed Split 规则、
 //    后台 OSC 7501 blocked 状态联动 Dock 角标/音效，以及跨进程重启完整会话与分屏拓扑持久化恢复（ASan + UBSan）；
-// 3. 单文件原生可执行程序构建与依赖审计（macOS < 1.50 MB、0 非系统动态库、0 本机路径泄漏）。
+// 3. 单文件原生可执行程序构建与依赖审计（macOS < 2.35 MB，其中终端引擎 libghostty-vt 约 0.8 MB、0 非系统动态库、0 本机路径泄漏）。
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -218,7 +218,7 @@ await buildNative({
     encoding: 'utf8',
   });
   const audited = existsSync(outBin) ? audit(outBin) : null;
-  const limitMb = target === 'windows' ? 1.8 : 1.5;
+  const limitMb = target === 'windows' ? 3.3 : 2.35;
   if (audited) {
     console.log(`   Kex 单文件原生二进制（${target}）：${(audited.bytes / 1048576).toFixed(2)} MB（${audited.bytes} B），系统依赖 ${audited.libs.length} 个`);
   }
