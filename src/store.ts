@@ -136,6 +136,13 @@ export function shellQuotePath(raw: string): string {
   return /^[A-Za-z0-9_./:@+-]+$/.test(raw) ? raw : `'${raw.replace(/'/g, "'\\''")}'`;
 }
 
+/** 需要人看一眼的状态才给圆点；空闲和进行中返回空串（进行中用转圈表示） */
+export function stateDotClass(st: AgentState): string {
+  if (st === 'blocked' || st === 'attention') return 'bg-warning';
+  if (st === 'error') return 'bg-danger';
+  return st === 'done' ? 'bg-success' : '';
+}
+
 export function agentPriorityRank(st: AgentState): number {
   if (st === 'blocked') return 5;
   if (st === 'attention') return 4;

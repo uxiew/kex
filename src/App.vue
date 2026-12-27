@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import {
-  APP_ICON_VARIANTS, basename, clipboard, Input, KuawTransition, onAppMenu, os, Popover,
+  APP_ICON_VARIANTS, basename, clipboard, Input, KuawTransition, onAppMenu, Popover,
   pty, quitApp, ScrollView, setAppMenu, showWindow, Split, Text, Tooltip,
   useHotkey, useTray, useViewport, useWindowPersist, View,
-  type InputHandle, type KeyEvent,
+  type AgentState, type InputHandle, type KeyEvent,
 } from '@kuaw/vue';
 import {
-  Alert, Badge, CommandPalette, Empty, Kbd, KeySequenceHud, SegmentedControl, ToastHost,
+  Alert, Badge, CommandPalette, Empty, KeySequenceHud, SegmentedControl, Spinner, ToastHost,
   UiButton, UiIcon, WindowTitlebar,
   type CommandItem, type KeyHintEntry, type UiTone,
 } from '@kuaw/ui';
@@ -15,7 +15,7 @@ import { collectPaneIds } from './layout.ts';
 import SettingsDialog from './SettingsDialog.vue';
 import { Sidebar } from './Sidebar.tsx';
 import { SplitTree } from './SplitTree.tsx';
-import { agentPriorityRank, collectSessionPaneIds, createNexStore, type AgentActivityItem } from './store.ts';
+import { agentPriorityRank, collectSessionPaneIds, createNexStore, stateDotClass, type AgentActivityItem, type NexWindow } from './store.ts';
 
 const vp = useViewport();
 const store = createNexStore();
@@ -240,6 +240,10 @@ useHotkey('Mod+Alt+ArrowRight', e => { e.stopPropagation(); store.navigateAdjace
 useHotkey('Mod+Alt+ArrowUp', e => { e.stopPropagation(); store.navigateAdjacent('up'); }, { allowInInput: true });
 useHotkey('Mod+Alt+ArrowDown', e => { e.stopPropagation(); store.navigateAdjacent('down'); }, { allowInInput: true });
 
+/** 启动智能体；没装就直说，然后留一个能用的 shell，不能假装它在跑 */
+const agentCommand = (bin: string) =>
+  `if command -v ${bin} >/dev/null 2>&1; then ${bin}; else printf '没有找到 ${bin} 命令，装好后再试。\\n'; fi; exec "\${SHELL:-/bin/sh}" -i`;
+
 // ---------- 命令面板与会话/窗口快速切换器条目 ----------
 const commandItems = computed<CommandItem[]>(() => {
   const base: CommandItem[] = [
@@ -315,7 +319,7 @@ const commandItems = computed<CommandItem[]>(() => {
       onSelect: () => {
         void store.splitActivePane('right', {
           title: 'Claude Code',
-          cmd: 'command -v claude >/dev/null 2>&1 && claude || (printf "\\033]7501;state=blocked:kind=permission:app=claude:msg=QXBwcm92ZSBiYXNo\\007"; exec "${SHELL:-/bin/sh}" -i)',
+          cmd: agentCommand('claude'),
         });
       },
     },
@@ -328,7 +332,7 @@ const commandItems = computed<CommandItem[]>(() => {
       onSelect: () => {
         void store.splitActivePane('right', {
           title: 'Codex',
-          cmd: 'command -v codex >/dev/null 2>&1 && codex || (printf "\\033]7501;state=working:app=codex:progress=45:msg=Q29kZXggcmVhZHk=\\007"; exec "${SHELL:-/bin/sh}" -i)',
+          cmd: agentCommand('codex'),
         });
       },
     },
@@ -492,9 +496,18 @@ const sortedActivities = computed<AgentActivityItem[]>(() => {
 });
 
 const totalBadges = computed(() => Math.max(store.totalUnreadAlerts.value, store.unreadActivityCount.value));
-const snap = computed(() => store.activeSnapshot.value);
 const activeWindows = computed(() => store.activeSession.value?.windows ?? []);
-const platformTag = `${os.platform()}-${os.arch()}`;
+
+/** 标签上只显示这一页里最急的状态。正在看的那页不用提醒 */
+function tabState(win: NexWindow): AgentState {
+  if (win.id === store.activeWindow.value?.id) return 'idle';
+  let top: AgentState = 'idle';
+  for (const id of collectPaneIds(win.root)) {
+    const st = store.state.panes[id]?.agentState ?? 'idle';
+    if (agentPriorityRank(st) > agentPriorityRank(top)) top = st;
+  }
+  return top;
+}
 </script>
 
 <template>
@@ -504,21 +517,20 @@ const platformTag = `${os.platform()}-${os.arch()}`;
       :titlebar-style="store.state.prefs.titlebarStyle"
       :fullscreen="store.state.isFullscreen"
       :height="38"
+      class="bg-surface border-0"
     >
       <template #left>
         <Tooltip content="切换会话侧边栏 (Mod+B)">
           <View
             role="button"
             aria-label="切换左侧会话栏"
-            :class="`row items-center justify-center w-28 h-28 rounded-6 border-1 ${store.state.prefs.sidebarOpen ? 'bg-select border-accent' : 'bg-control border-line'}`"
-            hover-class="border-accent"
+            class="row items-center justify-center w-28 h-28 rounded-6"
+            hover-class="bg-control"
             @click="() => { store.state.prefs.sidebarOpen = !store.state.prefs.sidebarOpen; store.savePrefs(); }"
           >
-            <UiIcon name="panelLeft" :size="14" :class="store.state.prefs.sidebarOpen ? 'text-accent' : 'text-muted'" />
+            <UiIcon name="panelLeft" :size="14" class="text-muted" />
           </View>
         </Tooltip>
-
-        <Text class="text-13 bold text-text px-2">Kex</Text>
 
         <!-- 当前会话下的窗口标签栏（Session -> Window Tabs；支持直接拖入外部目录新建窗口标签） -->
         <View
@@ -527,28 +539,24 @@ const platformTag = `${os.platform()}-${os.arch()}`;
           @file-drag-leave="tabDropOver = false"
           @file-drop="ev => { tabDropOver = false; void store.dropPathsToWindowBar(ev.paths); }"
         >
-          <ScrollView class="row items-center gap-4 max-w-520">
+            <!-- 别套 ScrollView：它只管纵向滚动，横排在标题栏里高度会被压成 0，标签一个都看不见 -->
             <View class="row items-center gap-4">
               <View
                 v-for="win in activeWindows"
                 :key="win.id"
                 role="button"
                 :aria-label="`标签 ${win.name}`"
-                :class="`row items-center gap-6 px-10 h-28 rounded-6 border-1 ${win.id === store.activeWindow.value?.id ? 'bg-surface border-accent' : 'bg-control border-line'}`"
-                hover-class="border-accent"
+                :class="`row items-center gap-6 px-10 h-26 rounded-6 ${activeWindows.length > 1 && win.id === store.activeWindow.value?.id ? 'bg-control' : ''}`"
+                hover-class="bg-control"
                 @click="store.focusWindow(win.id)"
               >
-                <UiIcon name="terminal" :size="12" :class="win.id === store.activeWindow.value?.id ? 'text-accent' : 'text-muted'" />
-                <Text :class="`text-12 ${win.id === store.activeWindow.value?.id ? 'bold text-text' : 'text-muted'} ellipsis max-w-130`">
+                <Spinner v-if="tabState(win) === 'working'" :size="11" />
+                <View v-else-if="stateDotClass(tabState(win))" :class="`w-7 h-7 rounded-4 ${stateDotClass(tabState(win))}`" />
+                <Text :class="`text-12 ${win.id === store.activeWindow.value?.id ? 'text-text' : 'text-muted'} ellipsis max-w-160`">
                   {{ win.name }}
                 </Text>
-                <Badge
-                  v-if="collectPaneIds(win.root).length > 1"
-                  tone="neutral"
-                  mono
-                  :label="String(collectPaneIds(win.root).length)"
-                />
                 <View
+                  v-if="activeWindows.length > 1 && win.id === store.activeWindow.value?.id"
                   role="button"
                   :aria-label="`关闭标签 ${win.name}`"
                   class="row items-center justify-center w-16 h-16 rounded-3"
@@ -563,51 +571,26 @@ const platformTag = `${os.platform()}-${os.arch()}`;
                 <View
                   role="button"
                   aria-label="新建窗口标签"
-                  class="row items-center justify-center w-26 h-26 rounded-6 bg-control border-1 border-line"
-                  hover-class="bg-panel border-accent"
+                  class="row items-center justify-center w-26 h-26 rounded-6"
+                  hover-class="bg-control"
                   @click="() => { void store.createWindow(); }"
                 >
-                  <UiIcon name="plus" :size="13" class="text-text" />
+                  <UiIcon name="plus" :size="13" class="text-muted" />
                 </View>
               </Tooltip>
             </View>
-          </ScrollView>
         </View>
       </template>
 
       <template #right>
-        <View
-          role="button"
-          aria-label="打开命令面板"
-          class="row items-center gap-6 px-8 h-28 rounded-6 bg-control border-1 border-line"
-          hover-class="bg-panel border-accent"
-          @click="store.state.commandOpen = true"
-        >
-          <UiIcon name="command" :size="12" class="text-muted" />
-          <Text class="text-12 text-muted">命令</Text>
-          <Kbd shortcut="Mod+Shift+P" />
-        </View>
-
-        <Tooltip content="终端历史查找 (Mod+F)">
-          <View
-            role="button"
-            aria-label="打开终端查找栏"
-            :class="`row items-center justify-center w-28 h-28 rounded-6 border-1 ${store.state.findOpen ? 'bg-select border-accent' : 'bg-control border-line'}`"
-            hover-class="border-accent"
-            @click="() => { if (store.state.findOpen) store.state.findOpen = false; else openFindBar(); }"
-          >
-            <UiIcon name="search" :size="13" :class="store.state.findOpen ? 'text-accent' : 'text-muted'" />
-          </View>
-        </Tooltip>
-
         <!-- 智能体实时活动与通知中心（支持按阻塞优先级或按会话分组） -->
         <Popover placement="bottom-end" :width="348" popup-class="col p-10 gap-8 rounded-8 border-1 border-line bg-panel">
           <template #trigger="{ toggle }">
             <View
               role="button"
               aria-label="智能体活动通知中心"
-              :class="`row items-center gap-4 px-8 h-28 rounded-6 border-1 ${totalBadges > 0 ? 'bg-warningBg border-warningLine' : 'bg-control border-line'}`"
-              hover-class="border-accent"
+              class="row items-center gap-4 px-8 h-28 rounded-6"
+              hover-class="bg-control"
               @click="toggle"
             >
               <UiIcon name="bell" :size="13" :class="totalBadges > 0 ? 'text-warning' : 'text-muted'" />
@@ -666,24 +649,12 @@ const platformTag = `${os.platform()}-${os.arch()}`;
           </template>
         </Popover>
 
-        <Tooltip content="切换全屏 (Ctrl+Mod+F)">
-          <View
-            role="button"
-            aria-label="切换窗口全屏"
-            class="row items-center justify-center w-28 h-28 rounded-6 bg-control border-1 border-line"
-            hover-class="bg-panel border-accent"
-            @click="() => { void store.toggleFullscreen(); }"
-          >
-            <UiIcon :name="store.state.isFullscreen ? 'minimize' : 'maximize'" :size="13" class="text-muted" />
-          </View>
-        </Tooltip>
-
-        <Tooltip content="偏好设置与主题工坊 (Mod+,)">
+        <Tooltip content="偏好设置 (Mod+,)">
           <View
             role="button"
             aria-label="打开偏好设置"
-            class="row items-center justify-center w-28 h-28 rounded-6 bg-control border-1 border-line"
-            hover-class="bg-panel border-accent"
+            class="row items-center justify-center w-28 h-28 rounded-6"
+            hover-class="bg-control"
             @click="store.state.settingsOpen = true"
           >
             <UiIcon name="settings" :size="14" class="text-muted" />
@@ -744,6 +715,8 @@ const platformTag = `${os.platform()}-${os.arch()}`;
         :size="240"
         :min="184"
         :min-second="360"
+        :bar-size="1"
+        bar-class="bg-surface"
         persist-key="nex-sidebar-width"
         class="grow"
       >
@@ -755,27 +728,6 @@ const platformTag = `${os.platform()}-${os.arch()}`;
         </template>
       </Split>
       <SplitTree v-else :store="store" />
-    </View>
-
-    <!-- 底部工程遥测状态栏 -->
-    <View class="row items-center justify-between px-10 h-24 bg-panel border-1 border-line">
-      <View class="row items-center gap-10">
-        <Text class="text-11 mono text-muted">{{ platformTag }}</Text>
-        <Text v-if="store.activeSession.value && store.activeWindow.value" class="text-11 mono text-accent">
-          {{ store.activeSession.value.name }} / {{ store.activeWindow.value.name }}
-        </Text>
-        <Text v-if="snap" class="text-11 mono text-muted">
-          #{{ snap.id }} · PID {{ snap.pid }} · {{ snap.cols }}×{{ snap.rows }}{{ snap.altScreen ? ' · ALT' : '' }}
-        </Text>
-        <Text v-if="snap?.cwd" class="text-11 mono text-muted ellipsis max-w-320">{{ snap.cwd }}</Text>
-      </View>
-      <View class="row items-center gap-10">
-        <Text class="text-11 mono text-muted">动效: {{ store.state.prefs.motionProfile }}</Text>
-        <Text v-if="store.state.serverPort > 0" class="text-11 mono text-success">
-          rex 127.0.0.1:{{ store.state.serverPort }}
-        </Text>
-        <Text class="text-11 mono text-muted">{{ store.currentThemeObj.value.name }} · {{ store.state.prefs.fontSize }}px</Text>
-      </View>
     </View>
 
     <!-- which-key 前缀序列与 Resize Mode 浮层 HUD -->

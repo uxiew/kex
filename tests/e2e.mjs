@@ -4,7 +4,7 @@
 //    后台 OSC 7501 blocked 状态联动 Dock 角标/音效，以及跨进程重启完整会话与分屏拓扑持久化恢复（ASan + UBSan）；
 // 3. 单文件原生可执行程序构建与依赖审计（macOS < 1.50 MB、0 非系统动态库、0 本机路径泄漏）。
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -124,6 +124,7 @@ await buildNative({
   const wNew = runCli(rexBin, ['window', 'new', '--name', 'logs']);
   const logsPane1 = Number((wNew.stdout || '').trim());
   await h1.cmd('wait 120');
+  const tab = ((await h1.cmd('axtree')).items ?? []).find(x => x.label === '标签 logs') ?? {}; // 只看文字在不在不够：标签曾经在树里、但高度是 0，屏幕上什么都没有
 
   const spRight = runCli(kexBin, ['split', 'right', '--pane', String(logsPane1), '--label', 'worker']);
   const logsPane2 = Number((spRight.stdout || '').trim());
@@ -147,9 +148,11 @@ await buildNative({
   }
 
   // 命令面板热切主题
-  await h1.cmd('click 命令');
+  await h1.cmd('key Mod+Shift+P');
   await h1.cmd('wait 60');
-  await h1.cmd('click Theme: Tokyo Night');
+  await h1.cmd('type Tokyo Night'); // 主题排在列表下面，直接点会点不到；和人一样先搜再回车
+  await h1.cmd('wait 60');
+  await h1.cmd('key Enter');
   await h1.cmd('wait 60');
 
   const ui1 = await h1.text();
@@ -158,20 +161,22 @@ await buildNative({
   const dump1 = await h1.cmd('dump');
   await h1.quit();
   const serverCleaned = !existsSync(metaPath);
+  // 界面上不显示主题名，看落盘的偏好：换主题真的生效并且存下来了
+  const prefsText = readdirSync(dataDir, { recursive: true }).filter(f => f.endsWith('preferences.json')).map(f => readFileSync(join(dataDir, f), 'utf8')).join('');
 
   assertGate(
     'Kex 三级拓扑与 rex/kex CLI 联调：session/window/split --no-focus/zoom/ls -q、主题热切、后台 blocked 角标音效及退出清理 server.json',
     logsPane1 > 0 && logsPane2 > logsPane1 && logsPane3 > logsPane2 && backendPane > logsPane3 &&
       paneCount1 === 5 &&
       appInfo1.badge === '1' && appInfo1.attentions >= 1 && appInfo1.sounds >= 1 &&
-      ui1.includes('Kex') &&
-      ui1.some(s => s.includes('Tokyo Night')) &&
+      tab.w > 10 && tab.h > 8 && tab.y < 38 &&
+      /"themeId"\s*:\s*"tokyo-night"/.test(prefsText) &&
       ui1.some(s => s.includes('backend')) &&
       ui1.some(s => s.includes('2 页')) &&
       ui1.some(s => s.includes('4 窗')) &&
       serverCleaned &&
       dump1.rejects === 0 && h1.err === '',
-    { logsPane1, logsPane2, logsPane3, backendPane, paneCount1, appInfo1, serverCleaned, err: h1.err },
+    { logsPane1, logsPane2, logsPane3, backendPane, paneCount1, appInfo1, tab, themeId: /"themeId"[^,]*/.exec(prefsText)?.[0], serverCleaned, err: h1.err },
   );
 
   // 第二次启动（相同 KUAW_DATA_DIR）：验证重启自动恢复全部 2 个会话、窗口标签与 5 个分屏窗格

@@ -29,6 +29,7 @@ const SplitBranch = defineComponent({
             size={Math.max(160, defaultPx)}
             min={140}
             minSecond={140}
+            barSize={1}
             class="grow"
             onUpdate:size={async (px: number) => {
               const rect = await boxRef.value?.measure();
@@ -58,7 +59,7 @@ export const SplitTree = defineComponent({
       if (!win) return <View class="col grow bg-surface" />;
       if (win.zoomedPaneId) {
         return (
-          <View class="col grow p-6 bg-surface">
+          <View class="col grow bg-termBg">
             <TerminalPane
               key={`zoom-${win.zoomedPaneId}`}
               paneId={win.zoomedPaneId}
@@ -69,7 +70,7 @@ export const SplitTree = defineComponent({
         );
       }
       return (
-        <View class="col grow p-6 bg-surface">
+        <View class="col grow bg-termBg">
           <SplitBranch node={win.root} store={p.store} />
         </View>
       );
