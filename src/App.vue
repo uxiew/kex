@@ -237,6 +237,7 @@ useHotkey(chord('Ctrl+Mod+F'), e => { e.stopPropagation(); void store.toggleFull
 useHotkey(chord('Mod+K'), e => { e.stopPropagation(); store.state.switcherOpen = true; }, { allowInInput: true });
 useHotkey(chord('Mod+Shift+P'), e => { e.stopPropagation(); store.state.commandOpen = true; }, { allowInInput: true });
 useHotkey(chord('Mod+F'), e => { e.stopPropagation(); openFindBar(); }, { allowInInput: true });
+useHotkey('Escape', e => { e.stopPropagation(); closeFindBar(); }, { allowInInput: true, enabled: () => store.state.findOpen }); // 键盘在终端里时 Esc 归终端，走不到这儿
 useHotkey(chord('Mod+,'), e => { e.stopPropagation(); store.state.settingsOpen = true; }, { allowInInput: true });
 useHotkey(chord('Mod+='), e => { e.stopPropagation(); store.setFontSize(store.state.prefs.fontSize + 1); }, { allowInInput: true });
 useHotkey(chord('Mod+-'), e => { e.stopPropagation(); store.setFontSize(store.state.prefs.fontSize - 1); }, { allowInInput: true });

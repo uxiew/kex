@@ -24,10 +24,11 @@ export const TerminalPane = defineComponent({
       return { foreground: t.foreground, background: t.background, cursor: t.cursor, selection: t.selection, palette: t.ansi };
     });
     const active = computed(() => p.store.activePaneId.value === p.paneId);
-    const covered = computed(() => st.commandOpen || st.switcherOpen || st.settingsOpen || st.findOpen);
+    const covered = computed(() => st.commandOpen || st.switcherOpen || st.settingsOpen);
     const take = () => { if (active.value && !covered.value) void nextTick(() => term.value?.focus()); };
     onMounted(take);
     watch([active, covered], take); // 切到这个窗格，或者挡着它的弹窗关了：键盘还给终端
+    watch(() => st.findOpen, open => { if (!open) take(); }); // 查找栏不挡终端：开着时照样能分屏、切窗格，只在关掉时把键盘还回来
     // 前缀键和调尺寸期间键盘归应用。必须同步触发：按键来得快时，模式可能在同一拍里开了又关，攒着处理就漏掉"还回去"那次
     watch(() => st.keyMode, m => { if (active.value) void pty.holdKeys(p.paneId, m !== ''); }, { flush: 'sync' });
 
