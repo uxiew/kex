@@ -5,10 +5,10 @@
 ## 核心特性
 
 - **三级会话与分屏架构（`Session -> Window -> Block`）**：左侧多会话工作区（显示活跃窗格数、Git 分支与智能体实时状态）、顶部可拖入外部文件夹自动开页的窗口标签栏、主区任意深度递归可拖拽二叉树分屏，支持跨重启自动持久化与无损恢复完整拓扑。
-- **纯 C11 原生伪终端引擎（`--ext pty`）**：macOS / Linux 基于标准 `posix_openpt` 非阻塞 `poll`（零 `-lutil` 依赖），Windows 运行时动态绑定系统 `ConPTY`（零额外 DLL 导入），内置主/备双屏幕（`?1049h/l`，兼容 `vim` / `htop` / `lazygit` / 全屏智能体 TUI）、3,000+ 行环形历史回滚、中日韩/Emoji 双宽折行、24-bit 真彩 RLE 快照与回滚全文检索。
+- **终端本体**：屏幕解析用 Ghostty 的 [libghostty-vt](https://github.com/ghostty-org/ghostty)（MIT），画面由原生代码直接画，刷屏时不经过 JS。直接在窗格里打字，支持中文输入法、`vim` / `htop` / `lazygit` 的鼠标操作、双击选词、按住 ⌘（其他系统是 Ctrl）点链接、历史翻看与查找；改窗口宽度时内容会重新折行。没焦点的分屏自动压暗，点一下就切过去。
 - **编程智能体协议深度对齐**：
   - **OSC 7501 rev 0.4**：支持 `ESC ] 7501 ; ? ST` 能力握手自动应答、冒号分隔键值、Base64 `title` / `msg` 解码与 `idle / working / done / blocked / error`（含 `kind=permission|question|auth`）状态流转；后台分屏阻塞时自动更新 Dock / 任务栏未读角标、触发注意弹跳并播放对应程序化 PCM 耳标音效。
-  - **OSC 133 `A` / OSC 52 / OSC 7577**：64 槽 Shell 提示符虚拟行索引支持 `Mod+ArrowUp` / `Mod+ArrowDown` 一键跳至上/下一处命令输出（新提示符自动清除 `working`/`blocked`，同时保留 `done`/`error` 结果）；焦点窗格门控 `OSC 52` 安全剪贴板（带复制光效反馈）；`OSC 7577` 进程恢复元数据与 `$REX_BLOCK` / `$REX_SERVER` / `$REX_BIN_DIR` / `$OSC7577_TOKEN` 自动注入。
+  - **OSC 133 `A` / OSC 52 / OSC 7577**：64 槽 Shell 提示符虚拟行索引支持 `Mod+ArrowUp` / `Mod+ArrowDown` 一键跳至上/下一处命令输出（新提示符自动清除 `working`/`blocked`，同时保留 `done`/`error` 结果）；焦点窗格门控 `OSC 52` 安全剪贴板；`OSC 7577` 进程恢复元数据与 `$REX_BLOCK` / `$REX_SERVER` / `$REX_BIN_DIR` / `$OSC7577_TOKEN` 自动注入。
 - **`kex`（同构别名 `rex`）本地多智能体编排 CLI**：自动在 `127.0.0.1` 随机端口启动 256-bit CSPRNG Bearer Token（`server.json` `0600`）控制服务，终端内脚本或 AI 智能体可直接编排会话与兄弟分屏。
 - **系统原生桌面体验、15 套实时图标与四合一主题工坊**：沉浸式 `hiddenInset` / 无边框标题栏（`<WindowTitlebar>`）、原生顶部应用菜单栏、15 套程序化 SDF PNG 应用图标实时热切、7 种 22.05kHz PCM 合成状态耳标音（带独立音量与试听）、3 档全局动效（`snappy / natural / off`）、`Ctrl+B` 前缀与 `Resize Mode` 实时提示胶囊（`<KeySequenceHud>`），内置 10 套精选配色并支持一键导入 **Ghostty、iTerm2 `.itermcolors`、Nex JSON 与 Windows Terminal JSON** 主题。
 
@@ -16,13 +16,13 @@
 
 | 平台目标 | 单文件可执行体积 | 动态库依赖 |
 | --- | --- | --- |
-| **macOS `arm64`** | **`2.16 MB`** (`2,269,760 B`) | 仅系统自带 AppKit / CoreText / ImageIO / QuartzCore |
-| **Linux `x64`** | **`2.80 MB`** (`2,936,960 B`) | 仅 `glibc 2.28`（GTK4 运行时 `dlopen`） |
-| **Windows `x64`** | **`2.92 MB`** (`3,065,344 B`) | 仅 Win10+ 系统自带 Direct2D / DirectWrite / Win32 DLL |
+| **macOS `arm64`** | **`2.21 MB`** (`2,320,832 B`) | 仅系统自带 AppKit / CoreText / ImageIO / QuartzCore |
+| **Linux `x64`** | **`2.81 MB`** (`2,950,928 B`) | 仅 `glibc 2.28`（GTK4 运行时 `dlopen`） |
+| **Windows `x64`** | **`2.94 MB`** (`3,079,680 B`) | 仅 Win10+ 系统自带 Direct2D / DirectWrite / Win32 DLL |
 
 ## 快速上手
 
-需要 Node.js `>= 24`（开发或编译源码时将 `kuaw` 仓库克隆在同级目录 `../kuaw`，或设置 `KUAW_ROOT` 指向 `kuaw` 目录）：
+需要 Node.js `>= 24` 和 zig `0.17`（用来编译终端引擎，第一次要等两分钟左右；没装会报“找不到 zig”）。把 `kuaw` 仓库克隆在同级目录 `../kuaw`，或用 `KUAW_ROOT` 指过去：
 
 ```bash
 git clone https://github.com/uxiew/kuaw.git
@@ -64,6 +64,8 @@ kex close --pane "$PANE"                                    # 关闭分屏并自
 ```
 
 ## 常用快捷键
+
+`Mod` 在 macOS 上是 ⌘。Windows / Linux 上 Ctrl+字母要留给终端里的程序（Ctrl+C 是中断），所以换算成 `Ctrl+Shift`，比如 `Mod+D` 是 `Ctrl+Shift+D`；本来就带 Shift 的换成 `Ctrl+Alt+Shift`。
 
 | 快捷键 | 功能 |
 | --- | --- |

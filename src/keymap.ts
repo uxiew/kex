@@ -1,4 +1,13 @@
 // Nex 快捷键契约表（对标 Rex 1.0.2 / Nex 0.4.0 桌面终端高频热键与 Ctrl+B 前缀序列）：
+import { os } from '@kuaw/vue';
+
+/**
+ * 快捷键统一按 macOS 的写法登记，其他系统在这里换算：终端里 Ctrl+字母 要留给程序（Ctrl+C 中断、Ctrl+D 结束输入），
+ * 所以 Mod+D 变成 Ctrl+Shift+D；本来就带 Shift 的再加一个 Alt。
+ */
+export const chord = (c: string): string =>
+  os.platform() === 'macos' || !c.includes('Mod+') ? c : c.replace('Mod+', c.includes('Shift+') ? 'Ctrl+Alt+' : 'Ctrl+Shift+');
+
 export interface NexShortcutDef {
   readonly id: string;
   readonly label: string;

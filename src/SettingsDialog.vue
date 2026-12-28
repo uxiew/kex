@@ -9,7 +9,7 @@ import {
   Badge, Combobox, Field, InputGroup, Kbd, NumberInput, SegmentedControl, Separator, Slider, Switch,
   Tabs, TabsContent, TabsList, TabsTrigger, Textarea, UiButton, useToast,
 } from '@kuaw/ui';
-import { NEX_SHORTCUTS } from './keymap.ts';
+import { chord, NEX_SHORTCUTS } from './keymap.ts';
 import type { NexStore } from './store.ts';
 
 const props = defineProps<{
@@ -429,7 +429,7 @@ async function copyCliPath() {
               <Badge tone="neutral" :label="sc.group" />
               <Text class="text-12 text-text">{{ sc.label }}</Text>
             </View>
-            <Kbd :shortcut="sc.chord" />
+            <Kbd :shortcut="chord(sc.chord)" />
           </View>
         </ScrollView>
       </TabsContent>

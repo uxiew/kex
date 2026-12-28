@@ -15,6 +15,7 @@ import { collectPaneIds } from './layout.ts';
 import SettingsDialog from './SettingsDialog.vue';
 import { Sidebar } from './Sidebar.tsx';
 import { SplitTree } from './SplitTree.tsx';
+import { chord } from './keymap.ts';
 import { agentPriorityRank, collectSessionPaneIds, createNexStore, stateDotClass, type AgentActivityItem, type NexWindow } from './store.ts';
 
 const vp = useViewport();
@@ -71,46 +72,46 @@ onMounted(() => {
     {
       title: 'Kex',
       items: [
-        { id: 'menu.settings', label: '偏好设置与主题工坊…', shortcut: 'Mod+,' },
+        { id: 'menu.settings', label: '偏好设置与主题工坊…', shortcut: chord('Mod+,') },
         { separator: true },
-        { role: 'quit', label: '退出 Kex', shortcut: 'Mod+Q' },
+        { role: 'quit', label: '退出 Kex', shortcut: chord('Mod+Q') },
       ],
     },
     {
       title: '会话与窗口',
       items: [
-        { id: 'menu.newWindow', label: '新建窗口标签', shortcut: 'Mod+T' },
-        { id: 'menu.newSession', label: '新建独立会话', shortcut: 'Mod+Shift+N' },
-        { id: 'menu.switcher', label: '快速切换会话与窗口…', shortcut: 'Mod+K' },
+        { id: 'menu.newWindow', label: '新建窗口标签', shortcut: chord('Mod+T') },
+        { id: 'menu.newSession', label: '新建独立会话', shortcut: chord('Mod+Shift+N') },
+        { id: 'menu.switcher', label: '快速切换会话与窗口…', shortcut: chord('Mod+K') },
         { separator: true },
-        { id: 'menu.closePane', label: '关闭当前窗格', shortcut: 'Mod+W' },
+        { id: 'menu.closePane', label: '关闭当前窗格', shortcut: chord('Mod+W') },
       ],
     },
     {
       title: '分屏与导航',
       items: [
-        { id: 'menu.splitRight', label: '向右垂直分屏', shortcut: 'Mod+D' },
-        { id: 'menu.splitDown', label: '向下水平分屏', shortcut: 'Mod+Shift+D' },
-        { id: 'menu.zoomPane', label: '最大化 / 还原当前分屏', shortcut: 'Mod+Shift+Enter' },
+        { id: 'menu.splitRight', label: '向右垂直分屏', shortcut: chord('Mod+D') },
+        { id: 'menu.splitDown', label: '向下水平分屏', shortcut: chord('Mod+Shift+D') },
+        { id: 'menu.zoomPane', label: '最大化 / 还原当前分屏', shortcut: chord('Mod+Shift+Enter') },
         { id: 'menu.resizeMode', label: '进入键盘调整分屏比例模式' },
         { separator: true },
-        { id: 'menu.prevPrompt', label: '跳至上一处命令提示符', shortcut: 'Mod+ArrowUp' },
-        { id: 'menu.nextPrompt', label: '跳至下一处命令提示符', shortcut: 'Mod+ArrowDown' },
+        { id: 'menu.prevPrompt', label: '跳至上一处命令提示符', shortcut: chord('Mod+ArrowUp') },
+        { id: 'menu.nextPrompt', label: '跳至下一处命令提示符', shortcut: chord('Mod+ArrowDown') },
       ],
     },
     {
       title: '编辑',
       items: [
         { id: 'menu.copyScreen', label: '复制当前屏幕文本' },
-        { id: 'menu.paste', label: '粘贴到当前终端', shortcut: 'Mod+V' },
-        { id: 'menu.find', label: '在终端历史中查找…', shortcut: 'Mod+F' },
+        { id: 'menu.paste', label: '粘贴到当前终端', shortcut: chord('Mod+V') },
+        { id: 'menu.find', label: '在终端历史中查找…', shortcut: chord('Mod+F') },
       ],
     },
     {
       title: '视图',
       items: [
-        { id: 'menu.commandPalette', label: '全局命令面板…', shortcut: 'Mod+Shift+P' },
-        { id: 'menu.toggleSidebar', label: '显示 / 隐藏左侧会话栏', shortcut: 'Mod+B' },
+        { id: 'menu.commandPalette', label: '全局命令面板…', shortcut: chord('Mod+Shift+P') },
+        { id: 'menu.toggleSidebar', label: '显示 / 隐藏左侧会话栏', shortcut: chord('Mod+B') },
         { id: 'menu.toggleFullscreen', label: '切换全屏模式', shortcut: 'Ctrl+Mod+F' },
       ],
     },
@@ -148,6 +149,11 @@ onBeforeUnmount(() => {
   stopAppMenu?.();
   store.dispose();
 });
+
+function closeFindBar() {
+  store.state.findOpen = false;
+  void store.runFind(''); // 顺带取消高亮
+}
 
 function openFindBar() {
   store.state.findOpen = true;
@@ -213,32 +219,32 @@ function handleRootCaptureKeydown(e: KeyEvent) {
 }
 
 // ---------- 全局工作台热键（均支持在终端输入框获焦时直接响应） ----------
-useHotkey('Mod+T', e => { e.stopPropagation(); void store.createWindow(); }, { allowInInput: true });
-useHotkey('Mod+Shift+N', e => { e.stopPropagation(); void store.createSession(); }, { allowInInput: true });
-useHotkey('Ctrl+B', e => { e.stopPropagation(); store.state.keyMode = 'leader'; }, { allowInInput: true });
-useHotkey('Mod+D', e => { e.stopPropagation(); void store.splitActivePane('right'); }, { allowInInput: true });
-useHotkey('Mod+Shift+D', e => { e.stopPropagation(); void store.splitActivePane('below'); }, { allowInInput: true });
-useHotkey('Mod+Shift+Enter', e => { e.stopPropagation(); store.toggleZoom(); }, { allowInInput: true });
-useHotkey('Mod+W', e => { e.stopPropagation(); void store.closePane(store.activePaneId.value); }, { allowInInput: true });
-useHotkey('Mod+ArrowUp', e => { e.stopPropagation(); store.jumpToPrompt(-1); }, { allowInInput: true });
-useHotkey('Mod+ArrowDown', e => { e.stopPropagation(); store.jumpToPrompt(1); }, { allowInInput: true });
-useHotkey('Mod+B', e => {
+useHotkey(chord('Mod+T'), e => { e.stopPropagation(); void store.createWindow(); }, { allowInInput: true });
+useHotkey(chord('Mod+Shift+N'), e => { e.stopPropagation(); void store.createSession(); }, { allowInInput: true });
+useHotkey(chord('Ctrl+B'), e => { e.stopPropagation(); store.state.keyMode = 'leader'; }, { allowInInput: true });
+useHotkey(chord('Mod+D'), e => { e.stopPropagation(); void store.splitActivePane('right'); }, { allowInInput: true });
+useHotkey(chord('Mod+Shift+D'), e => { e.stopPropagation(); void store.splitActivePane('below'); }, { allowInInput: true });
+useHotkey(chord('Mod+Shift+Enter'), e => { e.stopPropagation(); store.toggleZoom(); }, { allowInInput: true });
+useHotkey(chord('Mod+W'), e => { e.stopPropagation(); void store.closePane(store.activePaneId.value); }, { allowInInput: true });
+useHotkey(chord('Mod+ArrowUp'), e => { e.stopPropagation(); store.jumpToPrompt(-1); }, { allowInInput: true });
+useHotkey(chord('Mod+ArrowDown'), e => { e.stopPropagation(); store.jumpToPrompt(1); }, { allowInInput: true });
+useHotkey(chord('Mod+B'), e => {
   e.stopPropagation();
   store.state.prefs.sidebarOpen = !store.state.prefs.sidebarOpen;
   store.savePrefs();
 }, { allowInInput: true });
-useHotkey('Ctrl+Mod+F', e => { e.stopPropagation(); void store.toggleFullscreen(); }, { allowInInput: true });
-useHotkey('Mod+K', e => { e.stopPropagation(); store.state.switcherOpen = true; }, { allowInInput: true });
-useHotkey('Mod+Shift+P', e => { e.stopPropagation(); store.state.commandOpen = true; }, { allowInInput: true });
-useHotkey('Mod+F', e => { e.stopPropagation(); openFindBar(); }, { allowInInput: true });
-useHotkey('Mod+,', e => { e.stopPropagation(); store.state.settingsOpen = true; }, { allowInInput: true });
-useHotkey('Mod+=', e => { e.stopPropagation(); store.setFontSize(store.state.prefs.fontSize + 1); }, { allowInInput: true });
-useHotkey('Mod+-', e => { e.stopPropagation(); store.setFontSize(store.state.prefs.fontSize - 1); }, { allowInInput: true });
-useHotkey('Mod+0', e => { e.stopPropagation(); store.setFontSize(13); }, { allowInInput: true });
-useHotkey('Mod+Alt+ArrowLeft', e => { e.stopPropagation(); store.navigateAdjacent('left'); }, { allowInInput: true });
-useHotkey('Mod+Alt+ArrowRight', e => { e.stopPropagation(); store.navigateAdjacent('right'); }, { allowInInput: true });
-useHotkey('Mod+Alt+ArrowUp', e => { e.stopPropagation(); store.navigateAdjacent('up'); }, { allowInInput: true });
-useHotkey('Mod+Alt+ArrowDown', e => { e.stopPropagation(); store.navigateAdjacent('down'); }, { allowInInput: true });
+useHotkey(chord('Ctrl+Mod+F'), e => { e.stopPropagation(); void store.toggleFullscreen(); }, { allowInInput: true });
+useHotkey(chord('Mod+K'), e => { e.stopPropagation(); store.state.switcherOpen = true; }, { allowInInput: true });
+useHotkey(chord('Mod+Shift+P'), e => { e.stopPropagation(); store.state.commandOpen = true; }, { allowInInput: true });
+useHotkey(chord('Mod+F'), e => { e.stopPropagation(); openFindBar(); }, { allowInInput: true });
+useHotkey(chord('Mod+,'), e => { e.stopPropagation(); store.state.settingsOpen = true; }, { allowInInput: true });
+useHotkey(chord('Mod+='), e => { e.stopPropagation(); store.setFontSize(store.state.prefs.fontSize + 1); }, { allowInInput: true });
+useHotkey(chord('Mod+-'), e => { e.stopPropagation(); store.setFontSize(store.state.prefs.fontSize - 1); }, { allowInInput: true });
+useHotkey(chord('Mod+0'), e => { e.stopPropagation(); store.setFontSize(13); }, { allowInInput: true });
+useHotkey(chord('Mod+Alt+ArrowLeft'), e => { e.stopPropagation(); store.navigateAdjacent('left'); }, { allowInInput: true });
+useHotkey(chord('Mod+Alt+ArrowRight'), e => { e.stopPropagation(); store.navigateAdjacent('right'); }, { allowInInput: true });
+useHotkey(chord('Mod+Alt+ArrowUp'), e => { e.stopPropagation(); store.navigateAdjacent('up'); }, { allowInInput: true });
+useHotkey(chord('Mod+Alt+ArrowDown'), e => { e.stopPropagation(); store.navigateAdjacent('down'); }, { allowInInput: true });
 
 /** 启动智能体；没装就直说，然后留一个能用的 shell，不能假装它在跑 */
 const agentCommand = (bin: string) =>
@@ -252,7 +258,7 @@ const commandItems = computed<CommandItem[]>(() => {
       group: '会话与分屏',
       label: 'New Window Tab: 在当前会话新建窗口标签',
       icon: 'plus',
-      shortcut: 'Mod+T',
+      shortcut: chord('Mod+T'),
       keywords: ['new', 'tab', 'window', 'terminal'],
       onSelect: () => { void store.createWindow(); },
     },
@@ -261,7 +267,7 @@ const commandItems = computed<CommandItem[]>(() => {
       group: '会话与分屏',
       label: 'New Session: 新建独立终端会话',
       icon: 'folder',
-      shortcut: 'Mod+Shift+N',
+      shortcut: chord('Mod+Shift+N'),
       keywords: ['new', 'session', 'workspace'],
       onSelect: () => { void store.createSession(); },
     },
@@ -270,7 +276,7 @@ const commandItems = computed<CommandItem[]>(() => {
       group: '会话与分屏',
       label: 'Split Pane Right: 向右垂直分屏',
       icon: 'splitHorizontal',
-      shortcut: 'Mod+D',
+      shortcut: chord('Mod+D'),
       keywords: ['split', 'right', 'vertical', 'pane'],
       onSelect: () => { void store.splitActivePane('right'); },
     },
@@ -279,7 +285,7 @@ const commandItems = computed<CommandItem[]>(() => {
       group: '会话与分屏',
       label: 'Split Pane Down: 向下水平分屏',
       icon: 'splitVertical',
-      shortcut: 'Mod+Shift+D',
+      shortcut: chord('Mod+Shift+D'),
       keywords: ['split', 'down', 'horizontal', 'pane'],
       onSelect: () => { void store.splitActivePane('below'); },
     },
@@ -297,7 +303,7 @@ const commandItems = computed<CommandItem[]>(() => {
       group: '会话与分屏',
       label: 'Toggle Pane Zoom: 最大化 / 还原当前分屏',
       icon: 'maximize',
-      shortcut: 'Mod+Shift+Enter',
+      shortcut: chord('Mod+Shift+Enter'),
       keywords: ['zoom', 'maximize', 'fullscreen'],
       onSelect: () => store.toggleZoom(),
     },
@@ -306,7 +312,7 @@ const commandItems = computed<CommandItem[]>(() => {
       group: '会话与分屏',
       label: 'Close Active Pane: 关闭当前分屏窗格',
       icon: 'trash',
-      shortcut: 'Mod+W',
+      shortcut: chord('Mod+W'),
       keywords: ['close', 'kill', 'pane'],
       onSelect: () => { void store.closePane(store.activePaneId.value); },
     },
@@ -341,7 +347,7 @@ const commandItems = computed<CommandItem[]>(() => {
       group: '工作台',
       label: 'Find in Terminal: 搜索终端历史回滚',
       icon: 'search',
-      shortcut: 'Mod+F',
+      shortcut: chord('Mod+F'),
       keywords: ['find', 'search', 'scrollback'],
       onSelect: openFindBar,
     },
@@ -350,7 +356,7 @@ const commandItems = computed<CommandItem[]>(() => {
       group: '工作台',
       label: 'Toggle Sidebar: 切换左侧会话栏',
       icon: 'panelLeft',
-      shortcut: 'Mod+B',
+      shortcut: chord('Mod+B'),
       keywords: ['sidebar', 'panel'],
       onSelect: () => {
         store.state.prefs.sidebarOpen = !store.state.prefs.sidebarOpen;
@@ -387,7 +393,7 @@ const commandItems = computed<CommandItem[]>(() => {
       group: '工作台',
       label: 'Preferences & Theme Studio: 打开偏好设置与主题工坊',
       icon: 'settings',
-      shortcut: 'Mod+,',
+      shortcut: chord('Mod+,'),
       keywords: ['settings', 'preferences', 'theme', 'import', 'sound', 'icon'],
       onSelect: () => { store.state.settingsOpen = true; },
     },
@@ -678,22 +684,22 @@ function tabState(win: NexWindow): AgentState {
             aria-label="终端全文查找输入"
             class="w-280 h-26 px-8 text-12 mono"
             @update:model-value="v => { void store.runFind(v); }"
-            @enter="() => store.stepFindMatch(1)"
+            @enter="() => store.runFind(store.state.findQuery, 1)"
           />
           <Badge
-            :tone="store.state.findMatches.length > 0 ? 'accent' : 'neutral'"
+            :tone="store.state.findCount > 0 ? 'accent' : 'neutral'"
             mono
-            :label="store.state.findQuery.trim() ? `${store.state.findMatches.length ? store.state.findIndex + 1 : 0} / ${store.state.findMatches.length}` : '0 命中'"
+            :label="`${store.state.findIndex} / ${store.state.findCount}`"
           />
-          <UiButton variant="outline" size="xs" icon="chevronUp" label="上一处" @click="() => store.stepFindMatch(-1)" />
-          <UiButton variant="outline" size="xs" icon="chevronDown" label="下一处" @click="() => store.stepFindMatch(1)" />
+          <UiButton variant="outline" size="xs" icon="chevronUp" label="上一处" @click="() => store.runFind(store.state.findQuery, 1)" />
+          <UiButton variant="outline" size="xs" icon="chevronDown" label="下一处" @click="() => store.runFind(store.state.findQuery, -1)" />
         </View>
         <UiButton
           variant="ghost"
           size="xs"
           icon="close"
           aria-label="关闭查找栏"
-          @click="store.state.findOpen = false"
+          @click="closeFindBar"
         />
       </View>
     </KuawTransition>

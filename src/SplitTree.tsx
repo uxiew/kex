@@ -17,7 +17,7 @@ const SplitBranch = defineComponent({
     return (): VNodeChild => {
       const n = p.node;
       if (n.kind === 'leaf') {
-        return <TerminalPane key={`pane-${n.paneId}`} paneId={n.paneId} store={p.store} />;
+        return <TerminalPane key={`pane-${n.paneId}`} paneId={n.paneId} store={p.store} split={p.store.activeWindow.value?.root.kind !== 'leaf'} />;
       }
       const defaultPx = n.direction === 'horizontal'
         ? Math.round(480 * n.ratio * 2)

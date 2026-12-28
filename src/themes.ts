@@ -1,8 +1,8 @@
 // Nex 终端与工作台主题引擎：
 // - 内置 8 套精选深浅色专业终端主题（含完整 16 色 ANSI 调色板与工作台外壳语义令牌）；
 // - 支持 Ghostty 配置、iTerm2 (.itermcolors XML Plist)、Nex/SuperDesign JSON、Windows Terminal JSON 四种外部主题无损导入；
-// - 基于 kuaw defineTheme + setTheme 实现工作台外壳与终端 ANSI 色槽毫秒级零重建实时预览。
-import { defineTheme, setTheme, type Color } from '@kuaw/vue';
+// - 换主题时界面和终端一起变，不用重开。
+import { defineTheme, setTheme } from '@kuaw/vue';
 import { UI_DARK_TOKENS, UI_LIGHT_TOKENS } from '@kuaw/ui';
 
 export interface NexTheme {
@@ -215,17 +215,8 @@ function slugId(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || `custom-${Date.now()}`;
 }
 
-/** 将 NexTheme 注册并立即切换为当前全局主题，同时注册 @0..@15 ANSI 令牌，换主题零终端快照重拉 */
+/** 把主题应用到界面。终端自己的配色由 <Terminal> 的 theme 属性给 */
 export function applyNexTheme(theme: NexTheme): void {
-  const ansiTokens: Record<string, `#${string}`> = {
-    termBg: theme.background,
-    termFg: theme.foreground,
-    termCursor: theme.cursor,
-    termSelect: theme.selection,
-  };
-  for (let i = 0; i < 16; i++) {
-    ansiTokens[`ansi${i}`] = theme.ansi[i] ?? (theme.dark ? '#e2e8f0' : '#0f172a');
-  }
   const key = `nex:${theme.id}`;
   defineTheme(key, {
     ...(theme.dark ? UI_DARK_TOKENS : UI_LIGHT_TOKENS),
@@ -238,22 +229,9 @@ export function applyNexTheme(theme: NexTheme): void {
     line: theme.line,
     accent: theme.accent,
     select: theme.selection,
-    ...ansiTokens,
+    termBg: theme.background,
   });
   setTheme(key);
-}
-
-/** 将 C 引擎快照输出的紧凑色标（"@0".."@15" / "@fg" / "@bg" / "#rrggbb"）解析为 kuaw 主题令牌或颜色值 */
-export function resolvePtyColorTag(tag: string): Color | undefined {
-  if (!tag) return undefined;
-  if (tag[0] === '#') return tag as `#${string}`;
-  if (tag === '@fg') return 'termFg';
-  if (tag === '@bg') return 'termBg';
-  if (tag[0] === '@') {
-    const idx = Number(tag.slice(1));
-    if (Number.isInteger(idx) && idx >= 0 && idx < 16) return `ansi${idx}`;
-  }
-  return undefined;
 }
 
 /**

@@ -107,6 +107,8 @@ await buildNative({
     KUAW_NEX_HOME: nexHome,
     KUAW_DATA_DIR: dataDir,
     KUAW_KEYCHAIN_DIR: kcDir,
+    ZDOTDIR: workDir, // 用空的 shell 配置：不受本机配置影响，也不往真实的命令历史里写
+    HISTFILE: '/dev/null',
   };
 
   const h1 = launch(hlAsan, ['--size', '1280x820', appBundle], env);
@@ -129,6 +131,13 @@ await buildNative({
   const spRight = runCli(kexBin, ['split', 'right', '--pane', String(logsPane1), '--label', 'worker']);
   const logsPane2 = Number((spRight.stdout || '').trim());
   await h1.cmd('wait 120');
+
+  // 分屏后左边那个没焦点、被压暗，点一下要能切过去：曾经在它上面叠了一层半透明的框，点击全被拦住
+  const pane = async id => ((await h1.cmd('axtree')).items ?? []).find(x => x.label === `终端 ${id}`) ?? {};
+  const left = await pane(logsPane1);
+  await h1.cmd(`multiclick 1 ${left.x + left.w / 2} ${left.y + left.h / 2}`);
+  await h1.cmd('wait 60');
+  const clicked = { left: (await pane(logsPane1)).focused, right: (await pane(logsPane2)).focused };
 
   runCli(rexBin, ['zoom', '--on', '--pane', String(logsPane2)]);
   await h1.cmd('wait 80');
@@ -169,14 +178,14 @@ await buildNative({
     logsPane1 > 0 && logsPane2 > logsPane1 && logsPane3 > logsPane2 && backendPane > logsPane3 &&
       paneCount1 === 5 &&
       appInfo1.badge === '1' && appInfo1.attentions >= 1 && appInfo1.sounds >= 1 &&
-      tab.w > 10 && tab.h > 8 && tab.y < 38 &&
+      tab.w > 10 && tab.h > 8 && tab.y < 38 && clicked.left === true && clicked.right === false &&
       /"themeId"\s*:\s*"tokyo-night"/.test(prefsText) &&
       ui1.some(s => s.includes('backend')) &&
       ui1.some(s => s.includes('2 页')) &&
       ui1.some(s => s.includes('4 窗')) &&
       serverCleaned &&
       dump1.rejects === 0 && h1.err === '',
-    { logsPane1, logsPane2, logsPane3, backendPane, paneCount1, appInfo1, tab, themeId: /"themeId"[^,]*/.exec(prefsText)?.[0], serverCleaned, err: h1.err },
+    { logsPane1, logsPane2, logsPane3, backendPane, paneCount1, appInfo1, tab, left, clicked, themeId: /"themeId"[^,]*/.exec(prefsText)?.[0], serverCleaned, err: h1.err },
   );
 
   // 第二次启动（相同 KUAW_DATA_DIR）：验证重启自动恢复全部 2 个会话、窗口标签与 5 个分屏窗格

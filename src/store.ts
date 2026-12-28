@@ -2,7 +2,7 @@
 // - 三级拓扑：Session（会话工作区）-> Window（顶部窗口标签）-> Block/Pane（递归二分分屏树 LayoutNode）；
 // - 会话与分屏拓扑持久化恢复：原子落盘并在重启时按开关还原全部会话、窗口标签、分屏比例与工作目录；
 // - 系统原生能力联动：沉浸式标题栏（hiddenInset / frameless）、Dock 未读角标、后台阻塞 Dock 弹跳、7 种合成状态耳标音、15 套动态应用图标；
-// - 完整响应 dirty / meta / alert / clipboard (OSC 52) / bell / exit / cli_spawn / cli_action / cli_close 事件。
+// - 完整响应 meta / alert / clipboard (OSC 52) / bell / exit / cli_spawn / cli_action / cli_close 事件。
 import { computed, reactive, watch } from 'vue';
 import {
   APP_ICON_VARIANTS, basename, clipboard, createStorage, dirname, fs, generateAppIconPngUri,
@@ -10,7 +10,7 @@ import {
   setMotionProfile, setWindowAlwaysOnTop, setWindowMinSize, setWindowTitle, setWindowTitlebar,
   shell, toggleWindowFullscreen,
   type AgentBlockKind, type AgentState, type AppIconVariantId, type MotionProfile,
-  type PtySearchMatch, type PtyServerInfo, type PtySnapshot, type SystemSoundCue, type WindowTitlebarStyle,
+  type PtyPaneMeta, type PtyServerInfo, type SystemSoundCue, type WindowTitlebarStyle,
 } from '@kuaw/vue';
 import { useToast } from '@kuaw/ui';
 import {
@@ -170,23 +170,19 @@ export function createNexStore() {
     cliBin: '',
     sessions: [] as NexSession[],
     activeSessionId: '',
-    panes: {} as Record<number, PtySnapshot>,
-    scrollOffsets: {} as Record<number, number>,
+    panes: {} as Record<number, PtyPaneMeta>,
     activities: [] as AgentActivityItem[],
     prefs,
     previewThemeId: '' as string,
     isFullscreen: false,
     keyMode: '' as '' | 'leader' | 'resize',
-    copyFlashPaneId: 0,
-    copyFlashTick: 0,
     // 浮层控制
     commandOpen: false,
     switcherOpen: false,
     settingsOpen: false,
     findOpen: false,
     findQuery: '',
-    findCaseSensitive: false,
-    findMatches: [] as PtySearchMatch[],
+    findCount: 0,
     findIndex: 0,
   });
 
@@ -211,7 +207,7 @@ export function createNexStore() {
   });
 
   const activePaneId = computed<number>(() => activeWindow.value?.activePaneId ?? 0);
-  const activeSnapshot = computed<PtySnapshot | undefined>(() => state.panes[activePaneId.value]);
+  const activeSnapshot = computed<PtyPaneMeta | undefined>(() => state.panes[activePaneId.value]);
 
   const totalUnreadAlerts = computed<number>(() => {
     let sum = 0;
@@ -240,10 +236,6 @@ export function createNexStore() {
     void playSoundCue(cue, Math.min(1, Math.max(0, state.prefs.soundVolume / 100)));
   }
 
-  function triggerCopyFlash(paneId: number): void {
-    state.copyFlashPaneId = paneId;
-    state.copyFlashTick++;
-  }
 
   function setMotion(profile: MotionProfile): void {
     state.prefs.motionProfile = profile;
@@ -369,36 +361,15 @@ export function createNexStore() {
     await setWindowAlwaysOnTop(next);
   }
 
-  const pendingRefresh = new Set<number>();
-  let refreshInFlight = false;
-
-  async function refreshPaneSnapshot(paneId: number): Promise<void> {
-    if (!paneId) return;
-    pendingRefresh.add(paneId);
-    if (refreshInFlight) return;
-    refreshInFlight = true;
-    try {
-      while (pendingRefresh.size > 0) {
-        const ids = [...pendingRefresh];
-        pendingRefresh.clear();
-        await Promise.all(ids.map(async id => {
-          try {
-            const off = state.scrollOffsets[id] ?? 0;
-            const isFocused = id === activePaneId.value;
-            const snap = await pty.snapshot(id, { scrollOffset: off, focused: isFocused });
-            state.panes[id] = snap;
-            state.scrollOffsets[id] = snap.scrollOffset;
-            if (isFocused) {
-              const branchSuffix = snap.gitBranch ? ` (${snap.gitBranch})` : '';
-              const dirName = basename(snap.cwd) || snap.cwd;
-              void setWindowTitle(`${snap.title || dirName}${branchSuffix} — Kex`);
-            }
-          } catch {}
-        }));
-      }
-    } finally {
-      refreshInFlight = false;
-    }
+  let metaRun: Promise<void> | undefined, metaNext: Promise<void> | undefined;
+  /** 重新取全部窗格的标题、目录和智能体状态。屏幕内容由 <Terminal> 自己画，不经过这里。正在取的时候又来要，就排到下一轮，保证拿到的是新的 */
+  function refreshPanes(): Promise<void> {
+    if (metaRun) return metaNext ??= metaRun.then(() => { metaNext = undefined; return refreshPanes(); });
+    return metaRun = pty.list().then(list => {
+      for (const m of list) state.panes[m.id] = m;
+      const cur = activeSnapshot.value;
+      if (cur) void setWindowTitle(`${cur.title || basename(cur.cwd) || cur.cwd}${cur.gitBranch ? ` (${cur.gitBranch})` : ''} — Kex`);
+    }).catch(() => {}).finally(() => { metaRun = undefined; });
   }
 
   function findPaneOwner(paneId: number): { sess: NexSession; win: NexWindow } | undefined {
@@ -418,7 +389,6 @@ export function createNexStore() {
     const owner = findPaneOwner(paneId);
     if (!owner) return;
     const { sess, win } = owner;
-    const prevPane = activePaneId.value;
     state.activeSessionId = sess.id;
     sess.activeWindowId = win.id;
     win.activePaneId = paneId;
@@ -427,13 +397,12 @@ export function createNexStore() {
     }
     const snap = state.panes[paneId];
     if (snap && snap.unreadAlerts > 0) {
-      void pty.clearAlerts(paneId).then(() => refreshPaneSnapshot(paneId));
+      void pty.clearAlerts(paneId).then(() => refreshPanes());
     }
     for (const act of state.activities) {
       if (act.paneId === paneId) act.read = true;
     }
-    if (prevPane && prevPane !== paneId) void refreshPaneSnapshot(prevPane);
-    void refreshPaneSnapshot(paneId);
+    void refreshPanes();
     scheduleSaveTopology();
   }
 
@@ -520,8 +489,7 @@ export function createNexStore() {
       };
       state.sessions.push(sess);
       state.activeSessionId = sess.id;
-      state.scrollOffsets[meta.id] = 0;
-      await refreshPaneSnapshot(meta.id);
+      await refreshPanes();
       saveTopologyNow();
       return sess;
     } catch (e) {
@@ -559,12 +527,11 @@ export function createNexStore() {
         createdAt: Date.now(),
       };
       sess.windows.push(win);
-      state.scrollOffsets[meta.id] = 0;
       if (opts?.focus !== false) {
         state.activeSessionId = sess.id;
         sess.activeWindowId = wid;
       }
-      await refreshPaneSnapshot(meta.id);
+      await refreshPanes();
       saveTopologyNow();
       return win;
     } catch (e) {
@@ -608,8 +575,7 @@ export function createNexStore() {
       win.root = splitLeafSide(win.root, win.activePaneId, meta.id, side);
       const oldActive = win.activePaneId;
       if (shouldFocus) win.activePaneId = meta.id;
-      state.scrollOffsets[meta.id] = 0;
-      await Promise.all([refreshPaneSnapshot(oldActive), refreshPaneSnapshot(meta.id)]);
+      await refreshPanes();
       saveTopologyNow();
       return meta.id;
     } catch (e) {
@@ -621,7 +587,6 @@ export function createNexStore() {
   function detachPaneFromTree(paneId: number): void {
     const owner = findPaneOwner(paneId);
     delete state.panes[paneId];
-    delete state.scrollOffsets[paneId];
     if (!owner) return;
     const { sess, win } = owner;
     const nextRoot = removeLeaf(win.root, paneId);
@@ -653,7 +618,7 @@ export function createNexStore() {
     if (win.activePaneId === paneId) {
       const remaining = collectPaneIds(nextRoot);
       win.activePaneId = remaining[0] ?? 0;
-      if (win.activePaneId) void refreshPaneSnapshot(win.activePaneId);
+      if (win.activePaneId) void refreshPanes();
     }
     saveTopologyNow();
   }
@@ -686,7 +651,6 @@ export function createNexStore() {
     await Promise.all(ids.map(id => pty.close(id).catch(() => {})));
     for (const id of ids) {
       delete state.panes[id];
-      delete state.scrollOffsets[id];
     }
     const idx = state.sessions.findIndex(s => s.id === sessionId);
     if (idx >= 0) state.sessions.splice(idx, 1);
@@ -739,71 +703,15 @@ export function createNexStore() {
     scheduleSaveTopology();
   }
 
-  function scrollPaneBy(paneId: number, deltaLines: number): void {
-    const snap = state.panes[paneId];
-    if (!snap || snap.altScreen) return;
-    const cur = state.scrollOffsets[paneId] ?? 0;
-    const next = Math.max(0, Math.min(snap.scrollbackLen, cur + deltaLines));
-    if (next !== cur) {
-      state.scrollOffsets[paneId] = next;
-      void refreshPaneSnapshot(paneId);
-    }
-  }
-
-  function scrollPaneToBottom(paneId: number): void {
-    if ((state.scrollOffsets[paneId] ?? 0) !== 0) {
-      state.scrollOffsets[paneId] = 0;
-      void refreshPaneSnapshot(paneId);
-    }
-  }
-
-  // ---------- OSC 133;A 命令提示符跳转 (Mod+ArrowUp / Mod+ArrowDown) ----------
-  function jumpToPrompt(dir: -1 | 1): boolean {
-    const pid = activePaneId.value;
-    const snap = state.panes[pid];
-    if (!pid || !snap || snap.altScreen) return false;
-    const prompts = snap.promptRows;
-    if (!prompts || prompts.length === 0) {
-      scrollPaneBy(pid, dir < 0 ? 12 : -12);
-      return false;
-    }
-    const curOff = state.scrollOffsets[pid] ?? 0;
-    const curTopVirt = snap.scrollbackLen - curOff;
-    let targetVirt: number | undefined;
-    if (dir < 0) {
-      for (let i = prompts.length - 1; i >= 0; i--) {
-        if (prompts[i]! < curTopVirt) {
-          targetVirt = prompts[i];
-          break;
-        }
-      }
-      if (targetVirt === undefined) targetVirt = prompts[0];
-    } else {
-      for (let i = 0; i < prompts.length; i++) {
-        if (prompts[i]! > curTopVirt) {
-          targetVirt = prompts[i];
-          break;
-        }
-      }
-      if (targetVirt === undefined) {
-        scrollPaneToBottom(pid);
-        return true;
-      }
-    }
-    if (targetVirt !== undefined) {
-      const nextOff = Math.max(0, Math.min(snap.scrollbackLen, snap.scrollbackLen - targetVirt));
-      state.scrollOffsets[pid] = nextOff;
-      void refreshPaneSnapshot(pid);
-      return true;
-    }
-    return false;
+  /** 在当前终端里往前 / 往后跳一条命令 */
+  function jumpToPrompt(dir: -1 | 1): void {
+    if (activePaneId.value) void pty.scroll(activePaneId.value, 'prompt', dir);
   }
 
   // ---------- 外部文件与文件夹拖放 ----------
   async function dropFilesToPane(paneId: number, paths: readonly string[]): Promise<void> {
     if (!paneId || paths.length === 0) return;
     focusPane(paneId);
-    scrollPaneToBottom(paneId);
     const quoted = paths.map(shellQuotePath).join(' ');
     await pty.write(paneId, `${quoted} `, { paste: true });
   }
@@ -819,43 +727,18 @@ export function createNexStore() {
     }
   }
 
-  async function runFind(query?: string): Promise<void> {
-    if (query !== undefined) state.findQuery = query;
-    const q = state.findQuery.trim();
-    const pid = activePaneId.value;
-    if (!q || !pid) {
-      state.findMatches = [];
-      state.findIndex = 0;
-      return;
-    }
-    try {
-      const res = await pty.search(pid, q, { caseSensitive: state.findCaseSensitive, maxHits: 200 });
-      state.findMatches = [...res.matches];
-      state.findIndex = 0;
-      const first = res.matches[0];
-      if (first) {
-        state.scrollOffsets[pid] = first.scrollOffset;
-        await refreshPaneSnapshot(pid);
-      }
-    } catch {}
-  }
-
-  function stepFindMatch(dir: 1 | -1): void {
-    const list = state.findMatches;
-    const pid = activePaneId.value;
-    if (!list.length || !pid) return;
-    state.findIndex = (state.findIndex + dir + list.length) % list.length;
-    const hit = list[state.findIndex];
-    if (hit) {
-      state.scrollOffsets[pid] = hit.scrollOffset;
-      void refreshPaneSnapshot(pid);
-    }
+  /** 查找并跳过去。step：0 = 刚改了关键词，1 = 更早的一处，-1 = 更新的一处；空关键词结束查找 */
+  async function runFind(query: string, step: -1 | 0 | 1 = 0): Promise<void> {
+    state.findQuery = query;
+    if (!activePaneId.value) return;
+    const r = await pty.find(activePaneId.value, query.trim(), step).catch(() => ({ count: 0, index: 0 }));
+    state.findCount = r.count;
+    state.findIndex = r.index;
   }
 
   async function copyPaneCapture(paneId: number): Promise<void> {
     const txt = await pty.capture(paneId, { scrollback: false, trim: true });
     await clipboard.writeText(txt);
-    triggerCopyFlash(paneId);
     toast.info('已复制当前窗格屏幕文本');
   }
 
@@ -977,7 +860,7 @@ export function createNexStore() {
       return;
     }
     if (action === 'rename_block') {
-      if (paneId) void refreshPaneSnapshot(paneId);
+      if (paneId) void refreshPanes();
       scheduleSaveTopology();
       return;
     }
@@ -1020,9 +903,8 @@ export function createNexStore() {
             windowId: wid,
             title: leaf.title,
           });
-          state.scrollOffsets[meta.id] = 0;
           if (!firstPaneId) firstPaneId = meta.id;
-          await refreshPaneSnapshot(meta.id);
+          await refreshPanes();
           return meta.id;
         });
         if (firstPaneId) {
@@ -1076,14 +958,9 @@ export function createNexStore() {
       state.cliBin = srv.cliBin;
 
       stops.push(
-        pty.on('dirty', ({ paneId }) => {
-          void refreshPaneSnapshot(paneId);
-        }),
-        pty.on('meta', ({ paneId }) => {
-          void refreshPaneSnapshot(paneId);
-        }),
+        pty.on('meta', () => { void refreshPanes(); }),
         pty.on('alert', ({ paneId, message }) => {
-          void refreshPaneSnapshot(paneId).then(() => {
+          void refreshPanes().then(() => {
             const snap = state.panes[paneId];
             const owner = findPaneOwner(paneId);
             const agState = snap?.agentState ?? 'attention';
@@ -1119,16 +996,14 @@ export function createNexStore() {
           // 安全门禁：仅当开启 OSC 52 且来源为当前焦点窗格时允许写入宿主机剪贴板
           if (!state.prefs.osc52Clipboard || paneId !== activePaneId.value || !text) return;
           void clipboard.writeText(text);
-          triggerCopyFlash(paneId);
         }),
         pty.on('bell', () => {
           if (state.prefs.bellSound) triggerCue('tap');
         }),
         pty.on('exit', ({ paneId }) => {
-          void refreshPaneSnapshot(paneId);
+          void refreshPanes();
         }),
         pty.on('cli_spawn', ({ paneId, parentPaneId, split, sessionId, title, focus }) => {
-          state.scrollOffsets[paneId] = 0;
           const shouldFocus = focus !== false;
           if (split === 'session') {
             const wid = `win-${windowSeq++}`;
@@ -1198,7 +1073,7 @@ export function createNexStore() {
               void pty.setMeta(paneId, { sessionId: targetSess.id, windowId: targetWin.id });
             }
           }
-          void refreshPaneSnapshot(paneId);
+          void refreshPanes();
           scheduleSaveTopology();
         }),
         pty.on('cli_action', payload => {
@@ -1256,7 +1131,6 @@ export function createNexStore() {
     updateAnsiColor,
     setFontSize,
     toggleAlwaysOnTop,
-    refreshPaneSnapshot,
     findPaneOwner,
     focusPane,
     focusWindow,
@@ -1275,13 +1149,10 @@ export function createNexStore() {
     nudgeActiveSplit,
     equalizeActiveSplits,
     onSplitResize,
-    scrollPaneBy,
-    scrollPaneToBottom,
     jumpToPrompt,
     dropFilesToPane,
     dropPathsToWindowBar,
     runFind,
-    stepFindMatch,
     copyPaneCapture,
     revealPaneCwd,
   };
