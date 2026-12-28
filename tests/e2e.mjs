@@ -4,41 +4,12 @@
 //    后台 OSC 7501 blocked 状态联动 Dock 角标/音效，以及跨进程重启完整会话与分屏拓扑持久化恢复（ASan + UBSan）；
 // 3. 单文件原生可执行程序构建与依赖审计（macOS < 2.35 MB，其中终端引擎 libghostty-vt 约 0.8 MB、0 非系统动态库、0 本机路径泄漏）。
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { PROJECT_ROOT, resolveKuawToolchain } from '../scripts/kuaw.mjs';
-
-const tc = resolveKuawToolchain();
-if (tc.mode !== 'repo') {
-  throw new Error('端到端 ASan 无头宿主测试需要提供 kuaw 源码目录（../kuaw 或 KUAW_ROOT）');
-}
-
-const buildDir = resolve(
-  process.env.KUAW_BUILD_DIR || (process.platform === 'win32' ? join(tmpdir(), 'kuaw-build') : '/tmp/kuaw-build'),
-);
-const workDir = join(buildDir, 'test', `kex-e2e-${process.pid}`);
-rmSync(workDir, { recursive: true, force: true });
-mkdirSync(workDir, { recursive: true });
-
-const { audit, buildNative } = await import(pathToFileURL(join(tc.kuawRoot, 'native/scripts/build-native.mjs')).href);
-const { aliasPlugin, baseOptions, bundleApp, esbuild, readApp } = await import(
-  pathToFileURL(join(tc.kuawRoot, 'packages/cli/src/compiler.ts')).href
-);
-const { launch } = await import(pathToFileURL(join(tc.kuawRoot, 'tests/lib.mjs')).href);
-
-let passed = 0;
-let failed = 0;
-function assertGate(title, ok, detail) {
-  if (ok) {
-    passed++;
-    console.log(`✓ ${title}`);
-  } else {
-    failed++;
-    console.error(`✗ ${title}：${JSON.stringify(detail)}`);
-  }
-}
+import {
+  aliasPlugin, assertGate, audit, baseOptions, buildHost, bundleApp, esbuild, finish, hlAsan, launch, PROJECT_ROOT, readApp, runCli as cli, tc, workDir,
+} from './lib.mjs';
 
 // ============================================================================
 // 1. 四合一外部终端配色无损解析器验证
@@ -87,14 +58,7 @@ function assertGate(title, ok, detail) {
 // ============================================================================
 // 2. Kex 三级拓扑（Session -> Window -> Block）+ rex/kex CLI + 跨重启拓扑恢复（ASan + UBSan）
 // ============================================================================
-const hlAsan = join(buildDir, 'bin', `kex-hl-asan-${process.pid}`);
-await buildNative({
-  target: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux',
-  kind: 'headless',
-  sanitize: true,
-  exts: ['pty', 'keychain'],
-  out: hlAsan,
-});
+await buildHost();
 
 {
   const nexHome = join(workDir, 'kex-home');
@@ -121,7 +85,7 @@ await buildNative({
   }
   await h1.cmd('wait 120');
 
-  const runCli = (bin, args) => spawnSync(bin, args, { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 10000 });
+  const runCli = (bin, args) => cli(env, bin, args);
 
   const wNew = runCli(rexBin, ['window', 'new', '--name', 'logs']);
   const logsPane1 = Number((wNew.stdout || '').trim());
@@ -256,8 +220,4 @@ await buildNative({
   );
 }
 
-rmSync(workDir, { recursive: true, force: true });
-rmSync(hlAsan, { force: true });
-
-console.log(`\n合计 ${passed + failed} 项，通过 ${passed}，失败 ${failed}`);
-if (failed > 0) process.exit(1);
+finish();
