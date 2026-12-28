@@ -164,6 +164,13 @@ await buildNative({
   await h1.cmd('key Enter');
   await h1.cmd('wait 60');
 
+  await h1.cmd('key Mod+d');
+  await h1.cmd('wait 300');
+  const [l, r] = [await pane(backendPane), await pane(backendPane + 1)];
+  const even = Math.abs(l.w - r.w) <= 2; // 对半分就得一样宽：曾经左边固定 480 像素
+  await h1.cmd('key Mod+w');
+  await h1.cmd('wait 200');
+
   const ui1 = await h1.text();
   const lsQuiet = runCli(rexBin, ['ls', '-q']);
   const paneCount1 = (lsQuiet.stdout || '').trim().split(/\s+/).filter(Boolean).length;
@@ -183,9 +190,9 @@ await buildNative({
       ui1.some(s => s.includes('backend')) &&
       ui1.some(s => s.includes('2 页')) &&
       ui1.some(s => s.includes('4 窗')) &&
-      serverCleaned &&
+      even && serverCleaned &&
       dump1.rejects === 0 && h1.err === '',
-    { logsPane1, logsPane2, logsPane3, backendPane, paneCount1, appInfo1, tab, left, clicked, themeId: /"themeId"[^,]*/.exec(prefsText)?.[0], serverCleaned, err: h1.err },
+    { logsPane1, logsPane2, logsPane3, backendPane, paneCount1, appInfo1, tab, left, clicked, even, themeId: /"themeId"[^,]*/.exec(prefsText)?.[0], serverCleaned, err: h1.err },
   );
 
   // 第二次启动（相同 KUAW_DATA_DIR）：验证重启自动恢复全部 2 个会话、窗口标签与 5 个分屏窗格

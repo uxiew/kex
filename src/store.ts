@@ -696,10 +696,10 @@ export function createNexStore() {
     scheduleSaveTopology();
   }
 
-  function onSplitResize(splitId: string, firstPx: number, totalPx: number): void {
+  function onSplitResize(splitId: string, ratio: number): void {
     const win = activeWindow.value;
-    if (!win || totalPx <= 0) return;
-    win.root = updateSplitRatio(win.root, splitId, firstPx / totalPx);
+    if (!win) return;
+    win.root = updateSplitRatio(win.root, splitId, ratio);
     scheduleSaveTopology();
   }
 

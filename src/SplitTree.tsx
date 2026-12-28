@@ -1,6 +1,6 @@
 // 递归二分分屏树渲染器（<SplitTree>）：支持任意深度水平/垂直分屏嵌套、分隔条实时拖拽与单窗格最大化（Zoom）。
-import { defineComponent, ref, type VNodeChild } from 'vue';
-import { Split, View, type NodeHandle } from '@kuaw/vue';
+import { defineComponent, type VNodeChild } from 'vue';
+import { Split, View } from '@kuaw/vue';
 import type { LayoutNode } from './layout.ts';
 import type { NexStore } from './store.ts';
 import { TerminalPane } from './TerminalPane.tsx';
@@ -12,37 +12,27 @@ const SplitBranch = defineComponent({
     store: { type: Object as () => NexStore, required: true },
   },
   setup(p) {
-    const boxRef = ref<NodeHandle | null>(null);
-
     return (): VNodeChild => {
       const n = p.node;
       if (n.kind === 'leaf') {
         return <TerminalPane key={`pane-${n.paneId}`} paneId={n.paneId} store={p.store} split={p.store.activeWindow.value?.root.kind !== 'leaf'} />;
       }
-      const defaultPx = n.direction === 'horizontal'
-        ? Math.round(480 * n.ratio * 2)
-        : Math.round(320 * n.ratio * 2);
       return (
-        <View ref={boxRef as any} key={n.id} class="col grow">
-          <Split
-            direction={n.direction}
-            size={Math.max(160, defaultPx)}
-            min={140}
-            minSecond={140}
-            barSize={1}
-            class="grow"
-            onUpdate:size={async (px: number) => {
-              const rect = await boxRef.value?.measure();
-              const total = rect ? (n.direction === 'horizontal' ? rect.width : rect.height) : defaultPx * 2;
-              p.store.onSplitResize(n.id, px, total);
-            }}
-          >
-            {{
-              first: () => <SplitBranch node={n.first} store={p.store} />,
-              second: () => <SplitBranch node={n.second} store={p.store} />,
-            }}
-          </Split>
-        </View>
+        <Split
+          key={n.id}
+          direction={n.direction}
+          size={n.ratio}
+          min={140}
+          minSecond={140}
+          barSize={1}
+          class="grow"
+          onUpdate:size={(ratio: number) => p.store.onSplitResize(n.id, ratio)}
+        >
+          {{
+            first: () => <SplitBranch node={n.first} store={p.store} />,
+            second: () => <SplitBranch node={n.second} store={p.store} />,
+          }}
+        </Split>
       );
     };
   },
