@@ -146,6 +146,27 @@ await buildHost();
   await h1.cmd('wait 200');
   const findOk = Object.values(find).every(Boolean);
 
+  // 拖着换顺序：把 backend 拖到 workspace 上面，再把 logs 标签拖到最左边
+  const at = async (h, label) => ((await h.cmd('axtree')).items ?? []).find(x => x.label === label) ?? {};
+  const drag = async (label, dx, dy) => {
+    const b = await at(h1, label), x = b.x + 12, y = b.y + b.h / 2;
+    await h1.cmd(`mousedown ${x} ${y}`);
+    await h1.cmd(`move ${x + Math.sign(dx) * 8} ${y + Math.sign(dy) * 8}`);
+    await h1.cmd('wait 60');
+    await h1.cmd(`move ${x + dx} ${y + dy}`);
+    await h1.cmd('wait 60');
+    await h1.cmd(`mouseup ${x + dx} ${y + dy}`);
+    await h1.cmd('wait 300');
+  };
+  const order = async h => ({ sessions: (await at(h, '切换会话 backend')).y < (await at(h, '切换会话 workspace')).y, tabs: (await at(h, '标签 logs')).x < Math.min(...((await h.cmd('axtree')).items ?? []).filter(x => x.label?.startsWith('标签 ') && x.label !== '标签 logs').map(x => x.x)) });
+  await drag('切换会话 backend', 0, -90);
+  const still = (await pane(backendPane)).focused; // 拖完还是原来那个会话，没有被当成点击
+  const w = await at(h1, '切换会话 workspace');
+  await h1.cmd(`multiclick 1 ${w.x + 12} ${w.y + 10}`);
+  await h1.cmd('wait 120');
+  await drag('标签 logs', -200, 0);
+  const sorted1 = await order(h1);
+
   const ui1 = await h1.text();
   const lsQuiet = runCli(rexBin, ['ls', '-q']);
   const paneCount1 = (lsQuiet.stdout || '').trim().split(/\s+/).filter(Boolean).length;
@@ -181,6 +202,8 @@ await buildHost();
       break;
     }
   }
+  const sorted2 = await order(h2);
+  assertGate('标签页和会话都能拖着换顺序，拖完不切走，重启后还是这个顺序', still === true && sorted1.sessions && sorted1.tabs && sorted2.sessions && sorted2.tabs, { still, sorted1, sorted2 });
   const lsRestored = runCli(rexBin, ['ls', '-q']);
   const restoredPanes = (lsRestored.stdout || '').trim().split(/\s+/).filter(Boolean).length;
   const dump2 = await h2.cmd('dump');

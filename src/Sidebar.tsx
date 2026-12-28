@@ -2,7 +2,7 @@
 // 会话里有多个智能体时只显示最急的那个（等我确认 > 出错 > 完成 > 进行中），点一下就过去。
 import { defineComponent } from 'vue';
 import { basename, ScrollView, Text, View } from '@kuaw/vue';
-import { ContextMenu, Spinner, UiIcon, type UiMenuItem } from '@kuaw/ui';
+import { ContextMenu, Sortable, Spinner, UiIcon, type UiMenuItem } from '@kuaw/ui';
 import { agentPriorityRank, collectSessionPaneIds, stateDotClass, type NexSession, type NexStore } from './store.ts';
 import { chord } from './keymap.ts';
 
@@ -38,41 +38,43 @@ export const Sidebar = defineComponent({
     return () => (
       <View class="col grow p-8 gap-2 bg-surface">
         <ScrollView class="col gap-2 grow">
-          {p.store.state.sessions.map(sess => {
-            const active = sess.id === p.store.activeSession.value?.id;
-            const info = summarize(sess, p.store);
-            const st = info.top?.agentState ?? 'idle';
-            const waiting = st === 'blocked' || st === 'attention';
-            const place = [basename(info.cwd) || info.cwd || '~', info.branch].filter(Boolean).join(' · ');
-            const count = info.windows > 1 || info.panes > 1 ? `${info.windows} 页 · ${info.panes} 窗` : '';
-            return (
-              <ContextMenu key={sess.id} items={menuFor(sess, info)}>
-                <View
-                  role="button"
-                  ariaLabel={`切换会话 ${sess.name}`}
-                  class={`col gap-3 px-10 py-8 rounded-6 ${active ? 'bg-control' : ''}`}
-                  hoverClass="bg-control"
-                  onClick={() => p.store.focusSession(sess.id)}
-                >
-                  <View class="row items-center gap-6">
-                    <Text class={`text-13 ${active ? 'bold text-text' : 'text-text'} ellipsis grow`}>{sess.name}</Text>
-                    {st === 'working' ? <Spinner size={11} /> : null}
-                    {stateDotClass(st) ? <View class={`w-7 h-7 rounded-4 ${stateDotClass(st)}`} /> : null}
-                    {info.alerts > 0 ? <Text class="text-11 mono text-warning">{String(info.alerts)}</Text> : null}
+          <Sortable class="gap-2" items={p.store.state.sessions} itemKey={(x: NexSession) => x.id} onMove={p.store.moveSession}>
+            {{ default: ({ item: sess }: { item: NexSession }) => {
+              const active = sess.id === p.store.activeSession.value?.id;
+              const info = summarize(sess, p.store);
+              const st = info.top?.agentState ?? 'idle';
+              const waiting = st === 'blocked' || st === 'attention';
+              const place = [basename(info.cwd) || info.cwd || '~', info.branch].filter(Boolean).join(' · ');
+              const count = info.windows > 1 || info.panes > 1 ? `${info.windows} 页 · ${info.panes} 窗` : '';
+              return (
+                <ContextMenu items={menuFor(sess, info)}>
+                  <View
+                    role="button"
+                    ariaLabel={`切换会话 ${sess.name}`}
+                    class={`col gap-3 px-10 py-8 rounded-6 ${active ? 'bg-control' : ''}`}
+                    hoverClass="bg-control"
+                    onClick={() => p.store.focusSession(sess.id)}
+                  >
+                    <View class="row items-center gap-6">
+                      <Text class={`text-13 ${active ? 'bold text-text' : 'text-text'} ellipsis grow`}>{sess.name}</Text>
+                      {st === 'working' ? <Spinner size={11} /> : null}
+                      {stateDotClass(st) ? <View class={`w-7 h-7 rounded-4 ${stateDotClass(st)}`} /> : null}
+                      {info.alerts > 0 ? <Text class="text-11 mono text-warning">{String(info.alerts)}</Text> : null}
+                    </View>
+                    <View class="row items-center gap-6">
+                      <Text class="text-11 text-muted ellipsis grow">{place}</Text>
+                      {count ? <Text class="text-11 text-muted">{count}</Text> : null}
+                    </View>
+                    {waiting && info.top ? (
+                      <Text class="text-11 text-warning ellipsis">
+                        {`${info.top.agentName || '智能体'} 在等你${info.top.agentSummary ? `：${info.top.agentSummary}` : ''}`}
+                      </Text>
+                    ) : null}
                   </View>
-                  <View class="row items-center gap-6">
-                    <Text class="text-11 text-muted ellipsis grow">{place}</Text>
-                    {count ? <Text class="text-11 text-muted">{count}</Text> : null}
-                  </View>
-                  {waiting && info.top ? (
-                    <Text class="text-11 text-warning ellipsis">
-                      {`${info.top.agentName || '智能体'} 在等你${info.top.agentSummary ? `：${info.top.agentSummary}` : ''}`}
-                    </Text>
-                  ) : null}
-                </View>
-              </ContextMenu>
-            );
-          })}
+                </ContextMenu>
+              );
+            } }}
+          </Sortable>
         </ScrollView>
         <View
           role="button"

@@ -7,7 +7,7 @@ import {
   type AgentState, type InputHandle, type KeyEvent,
 } from '@kuaw/vue';
 import {
-  Alert, Badge, CommandPalette, Empty, KeySequenceHud, SegmentedControl, Spinner, ToastHost,
+  Alert, Badge, CommandPalette, Empty, KeySequenceHud, SegmentedControl, Sortable, Spinner, ToastHost,
   UiButton, UiIcon, WindowTitlebar,
   type CommandItem, type KeyHintEntry, type UiTone,
 } from '@kuaw/ui';
@@ -548,31 +548,40 @@ function tabState(win: NexWindow): AgentState {
         >
             <!-- 别套 ScrollView：它只管纵向滚动，横排在标题栏里高度会被压成 0，标签一个都看不见 -->
             <View class="row items-center gap-4">
-              <View
-                v-for="win in activeWindows"
-                :key="win.id"
-                role="button"
-                :aria-label="`标签 ${win.name}`"
-                :class="`row items-center gap-6 px-10 h-26 rounded-6 ${activeWindows.length > 1 && win.id === store.activeWindow.value?.id ? 'bg-control' : ''}`"
-                hover-class="bg-control"
-                @click="store.focusWindow(win.id)"
+              <Sortable
+                direction="row"
+                class="items-center gap-4"
+                :items="activeWindows"
+                :item-key="w => w.id"
+                :disabled="activeWindows.length < 2"
+                @move="(from, to) => store.moveWindow(store.activeSession.value?.id ?? '', from, to)"
               >
-                <Spinner v-if="tabState(win) === 'working'" :size="11" />
-                <View v-else-if="stateDotClass(tabState(win))" :class="`w-7 h-7 rounded-4 ${stateDotClass(tabState(win))}`" />
-                <Text :class="`text-12 ${win.id === store.activeWindow.value?.id ? 'text-text' : 'text-muted'} ellipsis max-w-160`">
-                  {{ win.name }}
-                </Text>
-                <View
-                  v-if="activeWindows.length > 1 && win.id === store.activeWindow.value?.id"
-                  role="button"
-                  :aria-label="`关闭标签 ${win.name}`"
-                  class="row items-center justify-center w-16 h-16 rounded-3"
-                  hover-class="bg-panel"
-                  @click="(e) => { e.stopPropagation(); void store.closeWindow(win.id); }"
-                >
-                  <UiIcon name="close" :size="10" class="text-muted" />
-                </View>
-              </View>
+                <template #default="{ item: win }">
+                  <View
+                    role="button"
+                    :aria-label="`标签 ${win.name}`"
+                    :class="`row items-center gap-6 px-10 h-26 rounded-6 ${activeWindows.length > 1 && win.id === store.activeWindow.value?.id ? 'bg-control' : ''}`"
+                    hover-class="bg-control"
+                    @click="store.focusWindow(win.id)"
+                  >
+                    <Spinner v-if="tabState(win) === 'working'" :size="11" />
+                    <View v-else-if="stateDotClass(tabState(win))" :class="`w-7 h-7 rounded-4 ${stateDotClass(tabState(win))}`" />
+                    <Text :class="`text-12 ${win.id === store.activeWindow.value?.id ? 'text-text' : 'text-muted'} ellipsis max-w-160`">
+                      {{ win.name }}
+                    </Text>
+                    <View
+                      v-if="activeWindows.length > 1 && win.id === store.activeWindow.value?.id"
+                      role="button"
+                      :aria-label="`关闭标签 ${win.name}`"
+                      class="row items-center justify-center w-16 h-16 rounded-3"
+                      hover-class="bg-panel"
+                      @click="(e) => { e.stopPropagation(); void store.closeWindow(win.id); }"
+                    >
+                      <UiIcon name="close" :size="10" class="text-muted" />
+                    </View>
+                  </View>
+                </template>
+              </Sortable>
 
               <Tooltip content="在此会话新建窗口标签 (Mod+T，支持拖入文件夹)">
                 <View

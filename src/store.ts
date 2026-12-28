@@ -12,7 +12,7 @@ import {
   type AgentBlockKind, type AgentState, type AppIconVariantId, type MotionProfile,
   type PtyPaneMeta, type PtyServerInfo, type SystemSoundCue, type WindowTitlebarStyle,
 } from '@kuaw/vue';
-import { useToast } from '@kuaw/ui';
+import { moveItem, useToast } from '@kuaw/ui';
 import {
   adjustNearestSplitRatio, collectPaneIds, equalizeSplits, findAdjacentPane, hasPaneId,
   hydrateLayoutBlueprint, makeLeaf, removeLeaf, serializeLayoutBlueprint, splitLeafSide,
@@ -468,6 +468,18 @@ export function createNexStore() {
     state.activeSessionId = sess.id;
     const win = sess.windows.find(w => w.id === sess.activeWindowId) ?? sess.windows[0];
     if (win) focusPane(win.activePaneId);
+  }
+
+  /** 拖着换顺序。当前会话、当前标签记的是编号，不是第几个，所以挪了也不会切走 */
+  function moveSession(from: number, to: number): void {
+    state.sessions = moveItem(state.sessions, from, to);
+    scheduleSaveTopology();
+  }
+  function moveWindow(sessionId: string, from: number, to: number): void {
+    const sess = state.sessions.find(s => s.id === sessionId);
+    if (!sess) return;
+    sess.windows = moveItem(sess.windows, from, to);
+    scheduleSaveTopology();
   }
 
   function renameSession(sessionId: string, nextName: string): void {
@@ -1186,6 +1198,8 @@ export function createNexStore() {
     focusWindow,
     cycleWindow,
     focusSession,
+    moveSession,
+    moveWindow,
     renameSession,
     renameWindow,
     createSession,
