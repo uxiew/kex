@@ -4,6 +4,7 @@ import { defineComponent } from 'vue';
 import { basename, ScrollView, Text, View } from '@kuaw/vue';
 import { ContextMenu, Spinner, UiIcon, type UiMenuItem } from '@kuaw/ui';
 import { agentPriorityRank, collectSessionPaneIds, stateDotClass, type NexSession, type NexStore } from './store.ts';
+import { chord } from './keymap.ts';
 
 function summarize(sess: NexSession, store: NexStore) {
   const ids = collectSessionPaneIds(sess);
@@ -27,8 +28,8 @@ export const Sidebar = defineComponent({
   },
   setup(p) {
     const menuFor = (sess: NexSession, info: ReturnType<typeof summarize>): UiMenuItem[] => [
-      { id: 'new-win', label: '新建标签', icon: 'plus', shortcut: 'Mod+T', onSelect: () => { void p.store.createWindow({ sessionId: sess.id }); } },
-      { id: 'dup', label: '在相同目录新建会话', icon: 'folder', shortcut: 'Mod+Shift+N', onSelect: () => { void p.store.createSession({ cwd: info.cwd }); } },
+      { id: 'new-win', label: '新建标签', icon: 'plus', shortcut: chord('Mod+T'), onSelect: () => { void p.store.createWindow({ sessionId: sess.id }); } },
+      { id: 'dup', label: '在相同目录新建会话', icon: 'folder', shortcut: chord('Mod+Shift+N'), onSelect: () => { void p.store.createSession({ cwd: info.cwd }); } },
       { id: 'reveal', label: '在文件管理器中显示', icon: 'folderOpen', onSelect: () => { if (info.paneId) void p.store.revealPaneCwd(info.paneId); } },
       { separator: true },
       { id: 'close', label: '关闭会话', icon: 'trash', danger: true, onSelect: () => { void p.store.closeSession(sess.id); } },

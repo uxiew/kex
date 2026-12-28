@@ -3,10 +3,22 @@ import { os } from '@kuaw/vue';
 
 /**
  * 快捷键统一按 macOS 的写法登记，其他系统在这里换算：终端里 Ctrl+字母 要留给程序（Ctrl+C 中断、Ctrl+D 结束输入），
- * 所以 Mod+D 变成 Ctrl+Shift+D；本来就带 Shift 的再加一个 Alt。
+ * 所以 Mod+T 和 Mod+Shift+P 都变成 Ctrl+Shift+字母。换算后会撞车的、或者大家另有习惯的，写在下面这张表里。
  */
+const ELSEWHERE: Readonly<Record<string, string>> = {
+  'Mod+Shift+D': 'Ctrl+Shift+E', // Ctrl+Shift+D 已经是左右分屏
+  'Ctrl+Mod+F': 'F11',
+  'Mod+,': 'Ctrl+,',
+  'Mod+=': 'Ctrl+=',
+  'Mod+-': 'Ctrl+-',
+  'Mod+0': 'Ctrl+0',
+};
+const mac = os.platform() === 'macos';
 export const chord = (c: string): string =>
-  os.platform() === 'macos' || !c.includes('Mod+') ? c : c.replace('Mod+', c.includes('Shift+') ? 'Ctrl+Alt+' : 'Ctrl+Shift+');
+  mac ? c : ELSEWHERE[c] ?? c.replace('Mod+Shift+', 'Ctrl+Shift+').replace('Mod+', 'Ctrl+Shift+');
+
+/** 不是 Ctrl+Shift 开头的，得跟终端说一声是我们的，否则会发给终端里的程序 */
+export const APP_KEYS: readonly string[] = mac ? [] : Object.values(ELSEWHERE);
 
 export interface NexShortcutDef {
   readonly id: string;

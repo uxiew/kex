@@ -65,7 +65,7 @@ kex close --pane "$PANE"                                    # 关闭分屏并自
 
 ## 常用快捷键
 
-`Mod` 在 macOS 上是 ⌘。Windows / Linux 上 Ctrl+字母要留给终端里的程序（Ctrl+C 是中断），所以换算成 `Ctrl+Shift`，比如 `Mod+D` 是 `Ctrl+Shift+D`；本来就带 Shift 的换成 `Ctrl+Alt+Shift`。
+`Mod` 在 macOS 上是 ⌘。Windows / Linux 上 Ctrl+字母要留给终端里的程序（Ctrl+C 是中断），所以换算成 `Ctrl+Shift`：`Mod+T` 是 `Ctrl+Shift+T`，`Mod+Shift+P` 是 `Ctrl+Shift+P`。例外有三处：上下分屏是 `Ctrl+Shift+E`，全屏是 `F11`，设置和调字号是 `Ctrl+,`、`Ctrl+=`、`Ctrl+-`、`Ctrl+0`。
 
 | 快捷键 | 功能 |
 | --- | --- |

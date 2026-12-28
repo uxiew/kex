@@ -3,6 +3,7 @@
 import { computed, defineComponent, nextTick, onMounted, ref, shallowRef, watch } from 'vue';
 import { pty, Terminal, Text, View, type PtyTheme, type TerminalHandle } from '@kuaw/vue';
 import { ContextMenu, Progress, UiIcon, type UiMenuItem } from '@kuaw/ui';
+import { APP_KEYS, chord } from './keymap.ts';
 import { stateDotClass, type NexStore } from './store.ts';
 
 export const TerminalPane = defineComponent({
@@ -32,18 +33,18 @@ export const TerminalPane = defineComponent({
 
     const on = (fn: () => void) => () => { p.store.focusPane(p.paneId); fn(); };
     const menu = (): UiMenuItem[] => [
-      { id: 'copy', label: '复制', icon: 'copy', shortcut: 'Mod+C', onSelect: () => { void term.value?.copy().then(ok => { if (!ok) void p.store.copyPaneCapture(p.paneId); }); } },
-      { id: 'paste', label: '粘贴', icon: 'terminal', shortcut: 'Mod+V', onSelect: () => { void term.value?.paste(); } },
+      { id: 'copy', label: '复制', icon: 'copy', shortcut: chord('Mod+C'), onSelect: () => { void term.value?.copy().then(ok => { if (!ok) void p.store.copyPaneCapture(p.paneId); }); } },
+      { id: 'paste', label: '粘贴', icon: 'terminal', shortcut: chord('Mod+V'), onSelect: () => { void term.value?.paste(); } },
       { separator: true },
-      { id: 'split-right', label: '向右分屏', icon: 'splitHorizontal', shortcut: 'Mod+D', onSelect: on(() => { void p.store.splitActivePane('right'); }) },
-      { id: 'split-down', label: '向下分屏', icon: 'splitVertical', shortcut: 'Mod+Shift+D', onSelect: on(() => { void p.store.splitActivePane('below'); }) },
-      { id: 'zoom', label: p.zoomed ? '还原分屏' : '最大化窗格', icon: p.zoomed ? 'minimize' : 'maximize', shortcut: 'Mod+Shift+Enter', onSelect: () => p.store.toggleZoom(p.paneId) },
+      { id: 'split-right', label: '向右分屏', icon: 'splitHorizontal', shortcut: chord('Mod+D'), onSelect: on(() => { void p.store.splitActivePane('right'); }) },
+      { id: 'split-down', label: '向下分屏', icon: 'splitVertical', shortcut: chord('Mod+Shift+D'), onSelect: on(() => { void p.store.splitActivePane('below'); }) },
+      { id: 'zoom', label: p.zoomed ? '还原分屏' : '最大化窗格', icon: p.zoomed ? 'minimize' : 'maximize', shortcut: chord('Mod+Shift+Enter'), onSelect: () => p.store.toggleZoom(p.paneId) },
       { separator: true },
-      { id: 'prev-prompt', label: '上一条命令', icon: 'chevronUp', shortcut: 'Mod+↑', onSelect: on(() => p.store.jumpToPrompt(-1)) },
-      { id: 'next-prompt', label: '下一条命令', icon: 'chevronDown', shortcut: 'Mod+↓', onSelect: on(() => p.store.jumpToPrompt(1)) },
+      { id: 'prev-prompt', label: '上一条命令', icon: 'chevronUp', shortcut: chord('Mod+↑'), onSelect: on(() => p.store.jumpToPrompt(-1)) },
+      { id: 'next-prompt', label: '下一条命令', icon: 'chevronDown', shortcut: chord('Mod+↓'), onSelect: on(() => p.store.jumpToPrompt(1)) },
       { id: 'reveal', label: '在文件管理器中显示目录', icon: 'folderOpen', onSelect: () => { void p.store.revealPaneCwd(p.paneId); } },
       { separator: true },
-      { id: 'close', label: '关闭窗格', icon: 'trash', shortcut: 'Mod+W', danger: true, onSelect: () => { void p.store.closePane(p.paneId); } },
+      { id: 'close', label: '关闭窗格', icon: 'trash', shortcut: chord('Mod+W'), danger: true, onSelect: () => { void p.store.closePane(p.paneId); } },
     ];
 
     return () => {
@@ -71,6 +72,7 @@ export const TerminalPane = defineComponent({
               dim={p.split && !active.value ? 0.4 : 0}
               theme={theme.value}
               leader="Ctrl+B"
+              appKeys={APP_KEYS}
               ariaLabel={`终端 ${p.paneId}`}
               class="grow"
               onFocus={() => { if (!active.value) p.store.focusPane(p.paneId); }}
