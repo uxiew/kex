@@ -115,7 +115,7 @@ await buildHost();
 
   runCli(rexBin, ['agent', '--pane', String(logsPane2), '--name', 'claude', '--state', 'blocked', '--kind', 'permission', '--msg', 'Approve deploy']);
   let appInfo1 = await h1.cmd('appinfo');
-  for (let i = 0; i < 30 && appInfo1.badge !== '1'; i++) {
+  for (let i = 0; i < 60 && !(appInfo1.badge === '1' && appInfo1.attentions && appInfo1.sounds); i++) { // 三样分头发，角标常常先到
     await h1.cmd('wait 40');
     appInfo1 = await h1.cmd('appinfo');
   }
