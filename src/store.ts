@@ -19,6 +19,7 @@ import {
   swapLeaves, updateSplitRatio,
   type LayoutBlueprint, type LayoutNode, type NavDirection, type SplitDirection, type SplitSide,
 } from './layout.ts';
+import { planResume, toShellLine, type ResumePlan } from './resume.ts';
 import { applyNexTheme, BUILTIN_THEMES, parseExternalTheme, type NexTheme } from './themes.ts';
 
 export interface NexWindow {
@@ -70,6 +71,9 @@ export interface NexPersistedPrefs {
   dockBadgeEnabled: boolean;
   dockBounceEnabled: boolean;
   restoreSessions: boolean;
+  resumePrograms: boolean;
+  /** 除了智能体，重启后还要重新跑起来的程序，逗号隔开 */
+  resumeExtra: string;
   osc52Clipboard: boolean;
   activityGroupBy: 'priority' | 'session';
 }
@@ -108,6 +112,8 @@ const DEFAULT_PREFS: NexPersistedPrefs = {
   dockBadgeEnabled: true,
   dockBounceEnabled: true,
   restoreSessions: true,
+  resumePrograms: true,
+  resumeExtra: '',
   osc52Clipboard: true,
   activityGroupBy: 'priority',
 };
@@ -282,8 +288,9 @@ export function createNexStore() {
           windows: sess.windows.map(win => ({
             name: win.name,
             tree: serializeLayoutBlueprint(win.root, pid => ({
-              cwd: state.panes[pid]?.cwd || os.cwd(),
+              cwd: resumes.get(pid)?.cwd || state.panes[pid]?.cwd || os.cwd(),
               title: state.panes[pid]?.title || win.name,
+              run: resumes.get(pid)?.argv,
             })),
           })),
         };
@@ -296,6 +303,30 @@ export function createNexStore() {
     if (!state.ready) return;
     if (topoTimer) clearTimeout(topoTimer);
     topoTimer = setTimeout(saveTopologyNow, 120);
+  }
+
+  // ---------- 重启后接着跑程序 ----------
+  const resumes = new Map<number, ResumePlan>(), leaving = new Map<number, ReturnType<typeof setTimeout>>();
+
+  /** 更新这个窗格重启后要接着跑的命令，返回要不要存盘 */
+  function trackResume(m: PtyPaneMeta): boolean {
+    const plan = state.prefs.resumePrograms ? planResume(m.foreground, state.prefs.resumeExtra) : null, old = resumes.get(m.id);
+    if (plan) {
+      clearTimeout(leaving.get(m.id));
+      leaving.delete(m.id);
+      if (JSON.stringify(plan) === JSON.stringify(old)) return false;
+      resumes.set(m.id, plan);
+      return true;
+    }
+    // 程序退出后等 2 秒才忘掉它：关机、注销时系统会先结束里面的程序再轮到 Kex，立刻忘掉就什么都恢复不了
+    if (old && !leaving.has(m.id)) leaving.set(m.id, setTimeout(() => { forgetResume(m.id); scheduleSaveTopology(); }, 2000));
+    return false;
+  }
+
+  function forgetResume(paneId: number): void {
+    clearTimeout(leaving.get(paneId));
+    leaving.delete(paneId);
+    resumes.delete(paneId);
   }
 
   function selectTheme(themeId: string, persist = true): void {
@@ -366,7 +397,12 @@ export function createNexStore() {
   function refreshPanes(): Promise<void> {
     if (metaRun) return metaNext ??= metaRun.then(() => { metaNext = undefined; return refreshPanes(); });
     return metaRun = pty.list().then(list => {
-      for (const m of list) state.panes[m.id] = m;
+      let changed = false;
+      for (const m of list) {
+        changed = trackResume(m) || state.panes[m.id]?.cwd !== m.cwd || changed;
+        state.panes[m.id] = m;
+      }
+      if (changed) scheduleSaveTopology(); // 不能等退出时再存：崩溃、断电都没有机会
       const cur = activeSnapshot.value;
       if (cur) void setWindowTitle(`${cur.title || basename(cur.cwd) || cur.cwd}${cur.gitBranch ? ` (${cur.gitBranch})` : ''} — Kex`);
     }).catch(() => {}).finally(() => { metaRun = undefined; });
@@ -587,6 +623,7 @@ export function createNexStore() {
   function detachPaneFromTree(paneId: number): void {
     const owner = findPaneOwner(paneId);
     delete state.panes[paneId];
+    forgetResume(paneId); // 用户自己关掉的，不再带回来
     if (!owner) return;
     const { sess, win } = owner;
     const nextRoot = removeLeaf(win.root, paneId);
@@ -651,6 +688,7 @@ export function createNexStore() {
     await Promise.all(ids.map(id => pty.close(id).catch(() => {})));
     for (const id of ids) {
       delete state.panes[id];
+      forgetResume(id);
     }
     const idx = state.sessions.findIndex(s => s.id === sessionId);
     if (idx >= 0) state.sessions.splice(idx, 1);
@@ -892,13 +930,16 @@ export function createNexStore() {
         const wid = `win-${windowSeq++}`;
         let firstPaneId = 0;
         const root = await hydrateLayoutBlueprint(wSeed.tree, async leaf => {
-          const validCwd = (leaf.cwd && fs.stat(leaf.cwd)?.isDirectory) ? leaf.cwd : os.cwd();
+          const dirOk = !!leaf.cwd && !!fs.stat(leaf.cwd)?.isDirectory;
+          // 目录没了就只开 shell：在别的目录里跑，对话找不到，相对路径的参数也全错
+          const run = dirOk && state.prefs.resumePrograms && Array.isArray(leaf.run) ? toShellLine(leaf.run, state.prefs.defaultShell || os.env('SHELL') || '') : null;
           const meta = await pty.spawn({
             cols: 100,
             rows: 30,
             scrollback: state.prefs.scrollback,
-            cwd: validCwd,
+            cwd: dirOk ? leaf.cwd : os.cwd(),
             shell: state.prefs.defaultShell || undefined,
+            typeAtPrompt: run ?? undefined,
             sessionId: sid,
             windowId: wid,
             title: leaf.title,
@@ -938,6 +979,7 @@ export function createNexStore() {
 
   // ---------- 挂载底层 PTY / rex / kex CLI 实时事件 ----------
   const stops: (() => void)[] = [];
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
 
   async function boot(): Promise<void> {
     applyNexTheme(currentThemeObj.value);
@@ -958,7 +1000,12 @@ export function createNexStore() {
       state.cliBin = srv.cliBin;
 
       stops.push(
-        pty.on('meta', () => { void refreshPanes(); }),
+        pty.on('meta', () => {
+          void refreshPanes();
+          // 安静下来后再核对一次：Claude Code 启动、/clear 之后，会话文件要比标题晚一秒左右才更新
+          clearTimeout(settleTimer);
+          settleTimer = setTimeout(() => void refreshPanes(), 1500);
+        }),
         pty.on('alert', ({ paneId, message }) => {
           void refreshPanes().then(() => {
             const snap = state.panes[paneId];
@@ -1098,6 +1145,8 @@ export function createNexStore() {
   }
 
   function dispose(): void {
+    clearTimeout(settleTimer);
+    for (const t of leaving.values()) clearTimeout(t);
     if (topoTimer) {
       clearTimeout(topoTimer);
       saveTopologyNow();
@@ -1117,6 +1166,7 @@ export function createNexStore() {
     unreadActivityCount,
     boot,
     dispose,
+    refreshPanes,
     savePrefs,
     saveTopologyNow,
     syncDockBadge,

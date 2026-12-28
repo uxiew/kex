@@ -4,11 +4,11 @@
 
 ## 核心特性
 
-- **三级会话与分屏架构（`Session -> Window -> Block`）**：左侧多会话工作区（显示活跃窗格数、Git 分支与智能体实时状态）、顶部可拖入外部文件夹自动开页的窗口标签栏、主区任意深度递归可拖拽二叉树分屏，支持跨重启自动持久化与无损恢复完整拓扑。
+- **三级会话与分屏架构（`Session -> Window -> Block`）**：左侧多会话工作区（显示活跃窗格数、Git 分支与智能体实时状态）、顶部可拖入外部文件夹自动开页的窗口标签栏、主区任意深度递归可拖拽二叉树分屏，重启后布局、目录和正在跑的程序都会回来（[说明](#重启后接着跑)）。
 - **终端本体**：屏幕解析用 Ghostty 的 [libghostty-vt](https://github.com/ghostty-org/ghostty)（MIT），画面由原生代码直接画，刷屏时不经过 JS。直接在窗格里打字，支持中文输入法、`vim` / `htop` / `lazygit` 的鼠标操作、双击选词、按住 ⌘（其他系统是 Ctrl）点链接、历史翻看与查找；改窗口宽度时内容会重新折行。没焦点的分屏自动压暗，点一下就切过去。
 - **编程智能体协议深度对齐**：
   - **OSC 7501 rev 0.4**：支持 `ESC ] 7501 ; ? ST` 能力握手自动应答、冒号分隔键值、Base64 `title` / `msg` 解码与 `idle / working / done / blocked / error`（含 `kind=permission|question|auth`）状态流转；后台分屏阻塞时自动更新 Dock / 任务栏未读角标、触发注意弹跳并播放对应程序化 PCM 耳标音效。
-  - **OSC 133 `A` / OSC 52 / OSC 7577**：64 槽 Shell 提示符虚拟行索引支持 `Mod+ArrowUp` / `Mod+ArrowDown` 一键跳至上/下一处命令输出（新提示符自动清除 `working`/`blocked`，同时保留 `done`/`error` 结果）；焦点窗格门控 `OSC 52` 安全剪贴板；`OSC 7577` 进程恢复元数据与 `$REX_BLOCK` / `$REX_SERVER` / `$REX_BIN_DIR` / `$OSC7577_TOKEN` 自动注入。
+  - **OSC 133 `A` / OSC 52 / OSC 7577**：64 槽 Shell 提示符虚拟行索引支持 `Mod+ArrowUp` / `Mod+ArrowDown` 一键跳至上/下一处命令输出（新提示符自动清除 `working`/`blocked`，同时保留 `done`/`error` 结果）；焦点窗格门控 `OSC 52` 安全剪贴板；`OSC 7577` 程序上报恢复命令（验签名）与 `$REX_BLOCK` / `$REX_SERVER` / `$REX_BIN_DIR` / `$OSC7577_TOKEN` 自动注入。
 - **`kex`（同构别名 `rex`）本地多智能体编排 CLI**：自动在 `127.0.0.1` 随机端口启动 256-bit CSPRNG Bearer Token（`server.json` `0600`）控制服务，终端内脚本或 AI 智能体可直接编排会话与兄弟分屏。
 - **系统原生桌面体验、15 套实时图标与四合一主题工坊**：沉浸式 `hiddenInset` / 无边框标题栏（`<WindowTitlebar>`）、原生顶部应用菜单栏、15 套程序化 SDF PNG 应用图标实时热切、7 种 22.05kHz PCM 合成状态耳标音（带独立音量与试听）、3 档全局动效（`snappy / natural / off`）、`Ctrl+B` 前缀与 `Resize Mode` 实时提示胶囊（`<KeySequenceHud>`），内置 10 套精选配色并支持一键导入 **Ghostty、iTerm2 `.itermcolors`、Nex JSON 与 Windows Terminal JSON** 主题。
 
@@ -43,6 +43,7 @@ node scripts/kuaw.mjs release . --target macos --arch universal
 # 运行严格类型检查与 ASan + UBSan 端到端验收测试
 node scripts/typecheck.mjs
 node tests/e2e.mjs
+node tests/resume.mjs
 ```
 
 ## `kex` / `rex` 终端内多智能体编排示例
@@ -62,6 +63,27 @@ kex agent --state blocked --kind permission --name claude --msg "等待确认迁
 kex zoom --on                                               # 最大化当前分屏（再执行 --off 还原）
 kex close --pane "$PANE"                                    # 关闭分屏并自动剪枝回收布局树
 ```
+
+## 重启后接着跑
+
+退出、升级、关机后再打开 Kex，窗格会先回到原来的目录，再把当时正在跑的程序带回来。命令是在你的 shell 里敲的，所以你给 `claude` 定义的别名、函数照样有效，程序退出后人还在 shell 里。
+
+| 程序 | 怎么回来 |
+| --- | --- |
+| Claude Code | 自动。回到原来的对话，`--model`、`--permission-mode`、`--dangerously-skip-permissions` 这些启动参数照旧；启动时带的提示词不会重发 |
+| Pi，以及其他支持 [OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume) 的 Codex、OpenCode | 它们自己上报了就自动回来。目前会上报的只有 Pi 1.6.1 之后的版本 |
+| 其他（`htop`、`lazygit`、`npm run dev`……） | 默认不管。在 设置 → 音效、恢复与 rex 控制面 里写上名字，就会用原来的参数再跑一遍。写 `ssh` 是所有 ssh 都算，写 `npm run dev` 就只认这一条 |
+
+没回来的话，多半是这几种情况：
+
+- 是你自己退出的，或者关掉了窗格。
+- Claude Code 是用 `-p`、`--bg` 之类启动的，或者带了 Kex 不认识的新参数。
+- 程序外面套着沙箱、`nix develop` 这类东西：单独把它跑起来等于脱掉那一层，所以不跑。
+- 原来的目录没了。
+- 刚恢复几秒、程序还没起来，就又退出了 Kex。对话没丢，`claude --resume` 里还能选到。
+- Windows 上还不支持，只恢复布局和目录。
+
+命令行会原样存进 Kex 的数据目录（只有你能读），别把密钥直接写在命令行参数里。
 
 ## 常用快捷键
 

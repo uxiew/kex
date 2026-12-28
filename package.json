@@ -26,7 +26,7 @@
     "release:windows": "node scripts/kuaw.mjs release . --target windows",
     "release:linux": "node scripts/kuaw.mjs release . --target linux",
     "typecheck": "node scripts/typecheck.mjs",
-    "test": "node scripts/typecheck.mjs && node tests/e2e.mjs"
+    "test": "node scripts/typecheck.mjs && node tests/e2e.mjs && node tests/resume.mjs"
   },
   "dependencies": {
     "@kuaw/ui": "^0.7.0",

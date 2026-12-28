@@ -2,7 +2,7 @@
 import { computed, ref, shallowRef } from 'vue';
 import {
   APP_ICON_VARIANTS, basename, clipboard, Dialog, fs, hasExtension, Input, keychain,
-  openFileDialog, playSoundCue, ScrollView, Text, View,
+  openFileDialog, os, playSoundCue, ScrollView, Text, View,
   type MotionProfile, type SystemSoundCue, type WindowTitlebarStyle,
 } from '@kuaw/vue';
 import {
@@ -22,6 +22,7 @@ const emit = defineEmits<{
 }>();
 
 const toast = useToast();
+const canResume = os.platform() !== 'windows'; // Windows 上查不到窗格里正在跑什么
 const activeTab = shallowRef('appearance');
 const importRaw = ref('');
 const importName = ref('');
@@ -320,6 +321,22 @@ async function copyCliPath() {
               label="重启应用时自动恢复会话、窗口标签、分屏比例与工作目录"
               @update:model-value="v => { props.store.state.prefs.restoreSessions = v; props.store.savePrefs(); props.store.saveTopologyNow(); }"
             />
+            <View v-if="canResume && props.store.state.prefs.restoreSessions" class="col gap-6">
+              <Switch
+                :model-value="props.store.state.prefs.resumePrograms"
+                label="接着跑重启前的程序：Claude Code 回到原来的对话"
+                @update:model-value="v => { props.store.state.prefs.resumePrograms = v; props.store.savePrefs(); void props.store.refreshPanes(); }"
+              />
+              <Field v-if="props.store.state.prefs.resumePrograms" label="还要重新跑起来的程序" description="逗号隔开，会用原来的参数再跑一遍，所以只写重复跑也没事的">
+                <InputGroup
+                  :model-value="props.store.state.prefs.resumeExtra"
+                  placeholder="htop, lazygit, npm run dev"
+                  mono
+                  clearable
+                  @update:model-value="v => { props.store.state.prefs.resumeExtra = v; props.store.savePrefs(); void props.store.refreshPanes(); }"
+                />
+              </Field>
+            </View>
             <Switch
               :model-value="props.store.state.prefs.osc52Clipboard"
               label="允许当前焦点窗格通过 OSC 52 转义序列写入系统剪贴板"

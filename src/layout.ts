@@ -24,6 +24,8 @@ export interface LayoutLeafSeed {
   readonly kind: 'leaf';
   readonly cwd?: string;
   readonly title?: string;
+  /** 重启后要接着跑的命令，见 resume.ts */
+  readonly run?: readonly string[];
 }
 
 export interface LayoutSplitSeed {
@@ -144,11 +146,10 @@ export function adjustNearestSplitRatio(
 
 export function serializeLayoutBlueprint(
   node: LayoutNode,
-  resolveLeaf: (paneId: number) => { cwd?: string; title?: string },
+  resolveLeaf: (paneId: number) => Omit<LayoutLeafSeed, 'kind'>,
 ): LayoutBlueprint {
   if (node.kind === 'leaf') {
-    const meta = resolveLeaf(node.paneId);
-    return { kind: 'leaf', cwd: meta.cwd, title: meta.title };
+    return { kind: 'leaf', ...resolveLeaf(node.paneId) };
   }
   return {
     kind: 'split',

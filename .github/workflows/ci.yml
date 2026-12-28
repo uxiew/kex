@@ -48,6 +48,7 @@ jobs:
         run: |
           node scripts/typecheck.mjs
           node tests/e2e.mjs
+          node tests/resume.mjs
 
       - name: Cross-compile single-file Kex binaries (macOS / Windows / Linux)
         working-directory: kex
