@@ -51,7 +51,7 @@ export function assertGate(title, ok, detail) {
 }
 
 export function finish() {
-  rmSync(workDir, { recursive: true, force: true });
+  rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); // 刚关掉的 shell 可能还在往里写，一次删不干净
   if (existsSync(hlAsan)) rmSync(hlAsan, { force: true });
   console.log(`\n合计 ${passed + failed} 项，通过 ${passed}，失败 ${failed}`);
   process.exit(failed > 0 ? 1 : 0);
