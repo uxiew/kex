@@ -20,6 +20,7 @@ import {
   type LayoutBlueprint, type LayoutNode, type NavDirection, type SplitDirection, type SplitSide,
 } from './layout.ts';
 import { planResume, toShellLine, type ResumePlan } from './resume.ts';
+import { useKexUpdater } from './update.ts';
 import { applyNexTheme, BUILTIN_THEMES, parseExternalTheme, type NexTheme } from './themes.ts';
 
 export interface NexWindow {
@@ -321,6 +322,8 @@ export function createNexStore() {
     topoTimer = setTimeout(saveTopologyNow, 120);
   }
 
+  const updater = useKexUpdater(saveTopologyNow);
+
   // ---------- 重启后接着跑程序 ----------
   const resumes = new Map<number, ResumePlan>(), leaving = new Map<number, ReturnType<typeof setTimeout>>();
 
@@ -487,6 +490,12 @@ export function createNexStore() {
   function revealPane(paneId: number): void {
     focusPane(paneId);
     raise(findPaneOwner(paneId)?.win);
+  }
+
+  /** 在这些目录里各开一个标签，见 open.ts */
+  async function openPlaces({ dirs, bad }: { dirs: readonly string[]; bad: readonly string[] }): Promise<void> {
+    for (const d of dirs) await createWindow({ cwd: d, name: basename(d) || d });
+    if (bad.length) toast.error('打不开', bad.join('\n'));
   }
 
   function moveAway(windowId = activeWindow.value?.id): void {
@@ -1244,6 +1253,8 @@ export function createNexStore() {
     moveAway,
     bringBack,
     toggleAway,
+    openPlaces,
+    updater,
     openFind,
     closeFind,
     scheduleSaveTopology,

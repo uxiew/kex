@@ -11,6 +11,7 @@ import {
 } from '@kuaw/ui';
 import { chord, NEX_SHORTCUTS } from './keymap.ts';
 import type { NexStore } from './store.ts';
+import UpdateRow from './UpdateRow.vue';
 
 const props = defineProps<{
   open: boolean;
@@ -294,6 +295,7 @@ async function copyCliPath() {
 
       <TabsContent value="terminal">
         <ScrollView class="col gap-10 pr-12" :style="{ height: 410 }">
+          <UpdateRow :store="props.store" />
           <View class="row items-start gap-12">
             <Field label="默认 Shell 路径" description="留空自动使用系统登录 Shell ($SHELL / PowerShell)" class="grow">
               <InputGroup

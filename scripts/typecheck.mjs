@@ -29,6 +29,7 @@ const paths = tc.mode === 'repo'
       '@kuaw/vue/jsx-dev-runtime': [join(tc.kuawRoot, 'packages/vue/src/jsx-runtime.ts')],
       '@kuaw/vue/hmr': [join(tc.kuawRoot, 'packages/vue/src/hmr.ts')],
       '@kuaw/ui': [join(tc.kuawRoot, 'packages/ui/src/index.ts')],
+      '@kuaw/updater': [join(tc.kuawRoot, 'packages/updater/src/index.ts')],
       '@kuaw/runtime': [join(tc.kuawRoot, 'packages/runtime/src/index.ts')],
       '*': [join(modulesPath, '*'), join(modulesPath, '@types/*')],
     }

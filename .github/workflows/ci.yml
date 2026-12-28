@@ -50,6 +50,7 @@ jobs:
           node tests/e2e.mjs
           node tests/resume.mjs
           node tests/windows.mjs
+          node tests/update.mjs
 
       - name: Cross-compile single-file Kex binaries (macOS / Windows / Linux)
         working-directory: kex

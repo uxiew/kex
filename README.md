@@ -16,9 +16,9 @@
 
 | 平台目标 | 单文件可执行体积 | 动态库依赖 |
 | --- | --- | --- |
-| **macOS `arm64`** | **`2.21 MB`** (`2,320,832 B`) | 仅系统自带 AppKit / CoreText / ImageIO / QuartzCore |
-| **Linux `x64`** | **`2.81 MB`** (`2,950,928 B`) | 仅 `glibc 2.28`（GTK4 运行时 `dlopen`） |
-| **Windows `x64`** | **`2.94 MB`** (`3,079,680 B`) | 仅 Win10+ 系统自带 Direct2D / DirectWrite / Win32 DLL |
+| **macOS `arm64`** | **`2.11 MB`** (`2,209,424 B`) | 仅系统自带 AppKit / CoreText / ImageIO / QuartzCore |
+| **Linux `x64`** | **`2.76 MB`** (`2,894,808 B`) | 仅 `glibc 2.28`（GTK4 运行时 `dlopen`） |
+| **Windows `x64`** | **`2.82 MB`** (`2,956,288 B`) | 仅 Win10+ 系统自带 Direct2D / DirectWrite / Win32 DLL |
 
 ## 快速上手
 
@@ -45,6 +45,7 @@ node scripts/typecheck.mjs
 node tests/e2e.mjs
 node tests/resume.mjs
 node tests/windows.mjs
+node tests/update.mjs
 ```
 
 ## `kex` / `rex` 终端内多智能体编排示例
@@ -72,6 +73,36 @@ kex close --pane "$PANE"                                    # 关闭分屏并自
 - **程序不会停**，只是换个地方显示。关掉那个窗口，标签就回到主窗口，里面的东西照样在跑。
 - 分屏、查找、关窗格这些快捷键在单独窗口里一样能用；新建标签、切换面板、设置开在主窗口。
 - 重启 Kex 后，搬出去的标签还在单独的窗口里，大小和位置照旧（Linux 的 Wayland 桌面不许应用自己定位置）。
+
+## 从外面打开一个目录
+
+Kex 只会开一个：再打开一次，已经开着的窗口会到前面来。想顺便在某个目录里开个标签，有三种办法：
+
+```bash
+open -a Kex ~/code/kuaw                        # macOS，装成 .app 之后
+kex-linux-x64 ~/code/kuaw                      # 直接带上目录，相对路径也行；Windows 同理
+open 'kex://open?path=/Users/me/code/kuaw'     # 链接，可以写在文档、网页里
+```
+
+给的是文件，就打开它所在的目录。`kex://` 链接谁都能发，所以它**只能**打开本机已有的目录：不能带命令，也不认 `` \\服务器\共享 `` 这种网络路径。
+
+## 更新
+
+设置 → 音效、恢复与 rex 控制面 最上面有“检查更新”。只下载变了的部分（改一行代码，实测 154 KB，整包是 2169 KB），下好后点“重启并更新”，标签、目录和正在跑的程序都会回来。
+
+**现在还看不到这颗按钮**：Kex 没有正式的发布地址，`package.json` 里没写 `kuaw.update`。自己发布的话：
+
+1. `node scripts/kuaw.mjs update-keygen --out ./keys`，私钥收好，别提交进仓库。
+2. 在 `package.json` 的 `kuaw` 里加上 `"update": { "url": "https://你的地址/latest.json", "publicKey": "上一步打印的公钥" }`。
+3. 每次发版改 `version`，出好安装包后签一份清单，`site` 目录里就是要上传的全部文件：
+
+```bash
+node scripts/kuaw.mjs release . --target all --out ./rel
+node scripts/kuaw.mjs update-sign --update-version 0.1.1 --app-id dev.kuaw.kex --key ./keys/kuaw-update.key \
+  --base-url https://你的地址 --out ./site/latest.json ./rel/Kex.app ./rel/kex-0.1.1-windows-x64.exe
+```
+
+用 `.deb` 装的 Linux 版更新不了自己：程序在 `/usr` 下，归系统管，要用包管理器升级。解压 `.tar.gz` 用的可以，把里面的 `kex` 也写进上面那条命令就行。
 
 ## 重启后接着跑
 

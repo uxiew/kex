@@ -10,6 +10,10 @@
   "kuaw": {
     "title": "Kex",
     "appId": "dev.kuaw.kex",
+    "singleInstance": true,
+    "protocols": [
+      "kex"
+    ],
     "width": 1240,
     "height": 800,
     "extensions": [
@@ -26,10 +30,11 @@
     "release:windows": "node scripts/kuaw.mjs release . --target windows",
     "release:linux": "node scripts/kuaw.mjs release . --target linux",
     "typecheck": "node scripts/typecheck.mjs",
-    "test": "node scripts/typecheck.mjs && node tests/e2e.mjs && node tests/resume.mjs && node tests/windows.mjs"
+    "test": "node scripts/typecheck.mjs && node tests/e2e.mjs && node tests/resume.mjs && node tests/windows.mjs && node tests/update.mjs"
   },
   "dependencies": {
     "@kuaw/ui": "^0.7.0",
+    "@kuaw/updater": "^0.7.0",
     "@kuaw/vue": "^0.7.0",
     "vue": "3.5.48"
   },

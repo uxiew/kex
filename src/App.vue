@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
 import {
-  APP_ICON_VARIANTS, basename, clipboard, onAppMenu, Popover,
+  APP_ICON_VARIANTS, basename, clipboard, onAppMenu, onLaunch, Popover,
   pty, quitApp, ScrollView, setAppMenu, showWindow, Split, Text, Tooltip,
   useTray, useViewport, useWindowPersist, View,
   type AgentState,
@@ -20,6 +20,7 @@ import { Sidebar } from './Sidebar.tsx';
 import { MainArea } from './SplitTree.tsx';
 import { chord } from './keymap.ts';
 import { useKexKeys } from './keys.ts';
+import { placesOf } from './open.ts';
 import { agentPriorityRank, collectSessionPaneIds, createNexStore, stateDotClass, type AgentActivityItem, type NexWindow } from './store.ts';
 
 const vp = useViewport();
@@ -51,7 +52,7 @@ useTray(() => ({
   },
 }));
 
-let stopAppMenu: (() => void) | undefined;
+let stopAppMenu: (() => void) | undefined, stopLaunch: (() => void) | undefined;
 let leaderTimer: ReturnType<typeof setTimeout> | undefined;
 
 watch(
@@ -70,7 +71,8 @@ watch(
 );
 
 onMounted(() => {
-  void store.boot();
+  const booted = store.boot();
+  stopLaunch = onLaunch(l => { void booted.then(() => store.openPlaces(placesOf(l))); }); // 先恢复上次的会话，再开新的
   void setAppMenu([
     {
       title: 'Kex',
@@ -152,6 +154,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (leaderTimer) clearTimeout(leaderTimer);
   stopAppMenu?.();
+  stopLaunch?.();
   store.dispose();
 });
 
