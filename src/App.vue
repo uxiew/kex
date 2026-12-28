@@ -629,7 +629,7 @@ function tabState(win: NexWindow): AgentState {
               title="暂无待处理通知"
               description="后台分屏中的 Claude Code / Codex / rex 任务阻塞或完成时将在此汇总"
             />
-            <ScrollView v-else class="col gap-6" :style="{ height: Math.min(260, sortedActivities.length * 64) }">
+            <ScrollView v-else class="col gap-6 pr-10" :style="{ height: Math.min(260, sortedActivities.length * 64) }">
               <View
                 v-for="act in sortedActivities"
                 :key="act.id"

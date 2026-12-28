@@ -152,7 +152,7 @@ async function copyCliPath() {
       </TabsList>
 
       <TabsContent value="appearance">
-        <ScrollView class="col gap-12" :style="{ height: 410 }">
+        <ScrollView class="col gap-12 pr-12" :style="{ height: 410 }">
           <View class="row items-end justify-between gap-12">
             <Field label="当前工作台与终端主题" class="grow">
               <Combobox
@@ -292,7 +292,7 @@ async function copyCliPath() {
       </TabsContent>
 
       <TabsContent value="terminal">
-        <ScrollView class="col gap-10" :style="{ height: 410 }">
+        <ScrollView class="col gap-10 pr-12" :style="{ height: 410 }">
           <View class="row items-start gap-12">
             <Field label="默认 Shell 路径" description="留空自动使用系统登录 Shell ($SHELL / PowerShell)" class="grow">
               <InputGroup
@@ -419,7 +419,7 @@ async function copyCliPath() {
       </TabsContent>
 
       <TabsContent value="shortcuts">
-        <ScrollView class="col gap-4" :style="{ height: 410 }">
+        <ScrollView class="col gap-4 pr-12" :style="{ height: 410 }">
           <View
             v-for="sc in NEX_SHORTCUTS"
             :key="sc.id"
