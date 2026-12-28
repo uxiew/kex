@@ -1,26 +1,29 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
 import {
-  APP_ICON_VARIANTS, basename, clipboard, Input, KuawTransition, onAppMenu, Popover,
+  APP_ICON_VARIANTS, basename, clipboard, onAppMenu, Popover,
   pty, quitApp, ScrollView, setAppMenu, showWindow, Split, Text, Tooltip,
-  useHotkey, useTray, useViewport, useWindowPersist, View,
-  type AgentState, type InputHandle, type KeyEvent,
+  useTray, useViewport, useWindowPersist, View,
+  type AgentState,
 } from '@kuaw/vue';
 import {
-  Alert, Badge, CommandPalette, Empty, KeySequenceHud, SegmentedControl, Sortable, Spinner, ToastHost,
+  Alert, Badge, CommandPalette, ContextMenu, Empty, SegmentedControl, Sortable, Spinner, ToastHost,
   UiButton, UiIcon, WindowTitlebar,
-  type CommandItem, type KeyHintEntry, type UiTone,
+  type CommandItem, type UiMenuItem, type UiTone,
 } from '@kuaw/ui';
+import { AwayWindow } from './AwayWindow.tsx';
+import FindBar from './FindBar.vue';
+import KeyHud from './KeyHud.vue';
 import { collectPaneIds } from './layout.ts';
 import SettingsDialog from './SettingsDialog.vue';
 import { Sidebar } from './Sidebar.tsx';
-import { SplitTree } from './SplitTree.tsx';
+import { MainArea } from './SplitTree.tsx';
 import { chord } from './keymap.ts';
+import { useKexKeys } from './keys.ts';
 import { agentPriorityRank, collectSessionPaneIds, createNexStore, stateDotClass, type AgentActivityItem, type NexWindow } from './store.ts';
 
 const vp = useViewport();
 const store = createNexStore();
-const findInputRef = ref<InputHandle | null>(null);
 const tabDropOver = shallowRef(false);
 
 useWindowPersist({ appName: 'kex' });
@@ -83,6 +86,7 @@ onMounted(() => {
         { id: 'menu.newWindow', label: '新建窗口标签', shortcut: chord('Mod+T') },
         { id: 'menu.newSession', label: '新建独立会话', shortcut: chord('Mod+Shift+N') },
         { id: 'menu.switcher', label: '快速切换会话与窗口…', shortcut: chord('Mod+K') },
+        { id: 'menu.moveTab', label: '标签搬到单独的窗口 / 放回主窗口' },
         { separator: true },
         { id: 'menu.closePane', label: '关闭当前窗格', shortcut: chord('Mod+W') },
       ],
@@ -135,7 +139,8 @@ onMounted(() => {
       void clipboard.readText().then(txt => {
         if (txt && store.activePaneId.value) void pty.write(store.activePaneId.value, txt, { paste: true });
       });
-    } else if (id === 'menu.find') openFindBar();
+    } else if (id === 'menu.find') store.openFind(store.state.frontId);
+    else if (id === 'menu.moveTab') store.toggleAway();
     else if (id === 'menu.commandPalette') store.state.commandOpen = true;
     else if (id === 'menu.toggleSidebar') {
       store.state.prefs.sidebarOpen = !store.state.prefs.sidebarOpen;
@@ -150,102 +155,7 @@ onBeforeUnmount(() => {
   store.dispose();
 });
 
-function closeFindBar() {
-  store.state.findOpen = false;
-  void store.runFind(''); // 顺带取消高亮
-}
-
-function openFindBar() {
-  store.state.findOpen = true;
-  void nextTick(() => findInputRef.value?.focus());
-}
-
-// ---------- Ctrl+B 前缀序列与 Resize 模式按键拦截 ----------
-const leaderHints: readonly KeyHintEntry[] = [
-  { key: '% / v', label: '向右分屏' },
-  { key: '" / s', label: '向下分屏' },
-  { key: 'c', label: '新建窗口标签' },
-  { key: 'n / p', label: '切换窗口标签' },
-  { key: 'z', label: '最大化窗格' },
-  { key: 'r', label: '调整尺寸模式' },
-  { key: 'x', label: '关闭窗格' },
-  { key: 'Esc', label: '取消' },
-];
-
-const resizeHints: readonly KeyHintEntry[] = [
-  { key: 'H / ←', label: '分隔条左移' },
-  { key: 'L / →', label: '分隔条右移' },
-  { key: 'K / ↑', label: '分隔条上移' },
-  { key: 'J / ↓', label: '分隔条下移' },
-  { key: '=', label: '均分全部比例' },
-  { key: 'Esc / Enter', label: '完成退出' },
-];
-
-function handleRootCaptureKeydown(e: KeyEvent) {
-  const mode = store.state.keyMode;
-  if (!mode) return;
-  e.stopPropagation();
-  const k = e.key;
-  const low = k.toLowerCase();
-
-  if (mode === 'leader') {
-    store.state.keyMode = '';
-    if (k === '%' || low === 'v') void store.splitActivePane('right');
-    else if (k === '"' || low === 's') void store.splitActivePane('below');
-    else if (low === 'c') void store.createWindow();
-    else if (low === 'n') store.cycleWindow(1);
-    else if (low === 'p') store.cycleWindow(-1);
-    else if (low === 'z') store.toggleZoom();
-    else if (low === 'x') void store.closePane(store.activePaneId.value);
-    else if (low === 'r') store.state.keyMode = 'resize';
-    else if (k === 'ArrowLeft' || low === 'h') store.navigateAdjacent('left');
-    else if (k === 'ArrowRight' || low === 'l') store.navigateAdjacent('right');
-    else if (k === 'ArrowUp' || low === 'k') store.navigateAdjacent('up');
-    else if (k === 'ArrowDown' || low === 'j') store.navigateAdjacent('down');
-    return;
-  }
-
-  if (mode === 'resize') {
-    if (k === 'Escape' || k === 'Enter' || low === 'q') {
-      store.state.keyMode = '';
-      return;
-    }
-    if (k === 'ArrowLeft' || low === 'h') store.nudgeActiveSplit('left');
-    else if (k === 'ArrowRight' || low === 'l') store.nudgeActiveSplit('right');
-    else if (k === 'ArrowUp' || low === 'k') store.nudgeActiveSplit('up');
-    else if (k === 'ArrowDown' || low === 'j') store.nudgeActiveSplit('down');
-    else if (k === '=') store.equalizeActiveSplits();
-  }
-}
-
-// ---------- 全局工作台热键（均支持在终端输入框获焦时直接响应） ----------
-useHotkey(chord('Mod+T'), e => { e.stopPropagation(); void store.createWindow(); }, { allowInInput: true });
-useHotkey(chord('Mod+Shift+N'), e => { e.stopPropagation(); void store.createSession(); }, { allowInInput: true });
-useHotkey(chord('Ctrl+B'), e => { e.stopPropagation(); store.state.keyMode = 'leader'; }, { allowInInput: true });
-useHotkey(chord('Mod+D'), e => { e.stopPropagation(); void store.splitActivePane('right'); }, { allowInInput: true });
-useHotkey(chord('Mod+Shift+D'), e => { e.stopPropagation(); void store.splitActivePane('below'); }, { allowInInput: true });
-useHotkey(chord('Mod+Shift+Enter'), e => { e.stopPropagation(); store.toggleZoom(); }, { allowInInput: true });
-useHotkey(chord('Mod+W'), e => { e.stopPropagation(); void store.closePane(store.activePaneId.value); }, { allowInInput: true });
-useHotkey(chord('Mod+ArrowUp'), e => { e.stopPropagation(); store.jumpToPrompt(-1); }, { allowInInput: true });
-useHotkey(chord('Mod+ArrowDown'), e => { e.stopPropagation(); store.jumpToPrompt(1); }, { allowInInput: true });
-useHotkey(chord('Mod+B'), e => {
-  e.stopPropagation();
-  store.state.prefs.sidebarOpen = !store.state.prefs.sidebarOpen;
-  store.savePrefs();
-}, { allowInInput: true });
-useHotkey(chord('Ctrl+Mod+F'), e => { e.stopPropagation(); void store.toggleFullscreen(); }, { allowInInput: true });
-useHotkey(chord('Mod+K'), e => { e.stopPropagation(); store.state.switcherOpen = true; }, { allowInInput: true });
-useHotkey(chord('Mod+Shift+P'), e => { e.stopPropagation(); store.state.commandOpen = true; }, { allowInInput: true });
-useHotkey(chord('Mod+F'), e => { e.stopPropagation(); openFindBar(); }, { allowInInput: true });
-useHotkey('Escape', e => { e.stopPropagation(); closeFindBar(); }, { allowInInput: true, enabled: () => store.state.findOpen }); // 键盘在终端里时 Esc 归终端，走不到这儿
-useHotkey(chord('Mod+,'), e => { e.stopPropagation(); store.state.settingsOpen = true; }, { allowInInput: true });
-useHotkey(chord('Mod+='), e => { e.stopPropagation(); store.setFontSize(store.state.prefs.fontSize + 1); }, { allowInInput: true });
-useHotkey(chord('Mod+-'), e => { e.stopPropagation(); store.setFontSize(store.state.prefs.fontSize - 1); }, { allowInInput: true });
-useHotkey(chord('Mod+0'), e => { e.stopPropagation(); store.setFontSize(13); }, { allowInInput: true });
-useHotkey(chord('Mod+Alt+ArrowLeft'), e => { e.stopPropagation(); store.navigateAdjacent('left'); }, { allowInInput: true });
-useHotkey(chord('Mod+Alt+ArrowRight'), e => { e.stopPropagation(); store.navigateAdjacent('right'); }, { allowInInput: true });
-useHotkey(chord('Mod+Alt+ArrowUp'), e => { e.stopPropagation(); store.navigateAdjacent('up'); }, { allowInInput: true });
-useHotkey(chord('Mod+Alt+ArrowDown'), e => { e.stopPropagation(); store.navigateAdjacent('down'); }, { allowInInput: true });
+const { onKeydown } = useKexKeys(store, '');
 
 /** 启动智能体；没装就直说，然后留一个能用的 shell，不能假装它在跑 */
 const agentCommand = (bin: string) =>
@@ -318,6 +228,15 @@ const commandItems = computed<CommandItem[]>(() => {
       onSelect: () => { void store.closePane(store.activePaneId.value); },
     },
     {
+      id: 'cmd.moveTab',
+      group: '会话与分屏',
+      label: 'Move Tab to New Window: 标签搬到单独的窗口',
+      icon: 'maximize',
+      shortcut: 'Ctrl+B W',
+      keywords: ['detach', 'window', 'tab', 'move'],
+      onSelect: () => store.moveAway(),
+    },
+    {
       id: 'cmd.agentClaude',
       group: '编程智能体',
       label: 'Launch Claude Code in Split: 右侧启动 Claude 协作分屏',
@@ -350,7 +269,7 @@ const commandItems = computed<CommandItem[]>(() => {
       icon: 'search',
       shortcut: chord('Mod+F'),
       keywords: ['find', 'search', 'scrollback'],
-      onSelect: openFindBar,
+      onSelect: () => store.openFind(store.state.frontId),
     },
     {
       id: 'cmd.toggleSidebar',
@@ -464,9 +383,9 @@ const switcherItems = computed<CommandItem[]>(() => {
         label: `${sess.name} / ${wIdx + 1}. ${win.name}`,
         subtitle: wSnap?.cwd ? `${basename(wSnap.cwd)}${wSnap.gitBranch ? ` · ${wSnap.gitBranch}` : ''}` : undefined,
         icon: 'terminal',
-        badge: `${wIds.length} 窗`,
+        badge: win.away ? '单独窗口' : `${wIds.length} 窗`,
         keywords: [sess.name, win.name, wSnap?.cwd ?? '', wSnap?.gitBranch ?? ''],
-        onSelect: () => store.focusWindow(win.id, sess.id),
+        onSelect: () => store.revealPane(win.activePaneId),
       });
     });
   });
@@ -503,11 +422,16 @@ const sortedActivities = computed<AgentActivityItem[]>(() => {
 });
 
 const totalBadges = computed(() => Math.max(store.totalUnreadAlerts.value, store.unreadActivityCount.value));
-const activeWindows = computed(() => store.activeSession.value?.windows ?? []);
+const activeWindows = computed(() => store.activeSession.value?.windows.filter(w => !w.away) ?? []); // 标签栏上只放还在主窗口里的
+const tabMenu = (win: NexWindow): UiMenuItem[] => [
+  { id: 'away', label: '搬到单独的窗口', icon: 'maximize', onSelect: () => store.moveAway(win.id) },
+  { separator: true },
+  { id: 'close', label: '关闭标签', icon: 'trash', danger: true, onSelect: () => { void store.closeWindow(win.id); } },
+];
 
 /** 标签上只显示这一页里最急的状态。正在看的那页不用提醒 */
 function tabState(win: NexWindow): AgentState {
-  if (win.id === store.activeWindow.value?.id) return 'idle';
+  if (win.id === store.mainTab.value?.id) return 'idle';
   let top: AgentState = 'idle';
   for (const id of collectPaneIds(win.root)) {
     const st = store.state.panes[id]?.agentState ?? 'idle';
@@ -518,7 +442,7 @@ function tabState(win: NexWindow): AgentState {
 </script>
 
 <template>
-  <View class="col grow bg-surface" @keydown="handleRootCaptureKeydown">
+  <View class="col grow bg-surface" @keydown="onKeydown">
     <!-- 沉浸式跨平台原生标题栏（macOS hiddenInset 红绿灯自动避让 + 拖拽空白移动窗口 + 双击缩放 + 无边框三键） -->
     <WindowTitlebar
       :titlebar-style="store.state.prefs.titlebarStyle"
@@ -557,29 +481,31 @@ function tabState(win: NexWindow): AgentState {
                 @move="(from, to) => store.moveWindow(store.activeSession.value?.id ?? '', from, to)"
               >
                 <template #default="{ item: win }">
-                  <View
-                    role="button"
-                    :aria-label="`标签 ${win.name}`"
-                    :class="`row items-center gap-6 px-10 h-26 rounded-6 ${activeWindows.length > 1 && win.id === store.activeWindow.value?.id ? 'bg-control' : ''}`"
-                    hover-class="bg-control"
-                    @click="store.focusWindow(win.id)"
-                  >
-                    <Spinner v-if="tabState(win) === 'working'" :size="11" />
-                    <View v-else-if="stateDotClass(tabState(win))" :class="`w-7 h-7 rounded-4 ${stateDotClass(tabState(win))}`" />
-                    <Text :class="`text-12 ${win.id === store.activeWindow.value?.id ? 'text-text' : 'text-muted'} ellipsis max-w-160`">
-                      {{ win.name }}
-                    </Text>
+                  <ContextMenu :items="tabMenu(win)">
                     <View
-                      v-if="activeWindows.length > 1 && win.id === store.activeWindow.value?.id"
                       role="button"
-                      :aria-label="`关闭标签 ${win.name}`"
-                      class="row items-center justify-center w-16 h-16 rounded-3"
-                      hover-class="bg-panel"
-                      @click="(e) => { e.stopPropagation(); void store.closeWindow(win.id); }"
+                      :aria-label="`标签 ${win.name}`"
+                      :class="`row items-center gap-6 px-10 h-26 rounded-6 ${activeWindows.length > 1 && win.id === store.mainTab.value?.id ? 'bg-control' : ''}`"
+                      hover-class="bg-control"
+                      @click="store.focusWindow(win.id)"
                     >
-                      <UiIcon name="close" :size="10" class="text-muted" />
+                      <Spinner v-if="tabState(win) === 'working'" :size="11" />
+                      <View v-else-if="stateDotClass(tabState(win))" :class="`w-7 h-7 rounded-4 ${stateDotClass(tabState(win))}`" />
+                      <Text :class="`text-12 ${win.id === store.mainTab.value?.id ? 'text-text' : 'text-muted'} ellipsis max-w-160`">
+                        {{ win.name }}
+                      </Text>
+                      <View
+                        v-if="activeWindows.length > 1 && win.id === store.mainTab.value?.id"
+                        role="button"
+                        :aria-label="`关闭标签 ${win.name}`"
+                        class="row items-center justify-center w-16 h-16 rounded-3"
+                        hover-class="bg-panel"
+                        @click="(e) => { e.stopPropagation(); void store.closeWindow(win.id); }"
+                      >
+                        <UiIcon name="close" :size="10" class="text-muted" />
+                      </View>
                     </View>
-                  </View>
+                  </ContextMenu>
                 </template>
               </Sortable>
 
@@ -646,7 +572,7 @@ function tabState(win: NexWindow): AgentState {
                 :aria-label="act.message"
                 :class="`col gap-3 p-8 rounded-6 border-1 ${act.read ? 'bg-surface border-line' : 'bg-select border-accent'}`"
                 hover-class="border-accent"
-                @click="() => { store.focusPane(act.paneId); close(); }"
+                @click="() => { store.revealPane(act.paneId); close(); }"
               >
                 <View class="row items-center justify-between gap-6">
                   <View class="row items-center gap-4">
@@ -679,40 +605,7 @@ function tabState(win: NexWindow): AgentState {
       </template>
     </WindowTitlebar>
 
-    <!-- Mod+F 终端全文查找栏 -->
-    <KuawTransition preset="collapse">
-      <View
-        v-if="store.state.findOpen"
-        class="row items-center justify-between gap-8 px-12 h-34 bg-panel border-1 border-line"
-      >
-        <View class="row items-center gap-6 grow">
-          <UiIcon name="search" :size="13" class="text-accent" />
-          <Input
-            ref="findInputRef"
-            :model-value="store.state.findQuery"
-            placeholder="搜索当前终端全部回滚历史与可见屏幕…"
-            aria-label="终端全文查找输入"
-            class="w-280 h-26 px-8 text-12 mono"
-            @update:model-value="v => { void store.runFind(v); }"
-            @enter="() => store.runFind(store.state.findQuery, 1)"
-          />
-          <Badge
-            :tone="store.state.findCount > 0 ? 'accent' : 'neutral'"
-            mono
-            :label="`${store.state.findIndex} / ${store.state.findCount}`"
-          />
-          <UiButton variant="outline" size="xs" icon="chevronUp" label="上一处" @click="() => store.runFind(store.state.findQuery, 1)" />
-          <UiButton variant="outline" size="xs" icon="chevronDown" label="下一处" @click="() => store.runFind(store.state.findQuery, -1)" />
-        </View>
-        <UiButton
-          variant="ghost"
-          size="xs"
-          icon="close"
-          aria-label="关闭查找栏"
-          @click="closeFindBar"
-        />
-      </View>
-    </KuawTransition>
+    <FindBar :store="store" me="" />
 
     <!-- 启动异常横幅 -->
     <View v-if="store.state.bootError" class="p-12">
@@ -740,29 +633,16 @@ function tabState(win: NexWindow): AgentState {
           <Sidebar :store="store" />
         </template>
         <template #second>
-          <SplitTree :store="store" />
+          <MainArea :store="store" />
         </template>
       </Split>
-      <SplitTree v-else :store="store" />
+      <MainArea v-else :store="store" />
     </View>
 
-    <!-- which-key 前缀序列与 Resize Mode 浮层 HUD -->
-    <KeySequenceHud
-      :open="store.state.keyMode === 'leader'"
-      mode-label="LEADER"
-      chord="Ctrl+B"
-      title="分屏、窗口与模式引导"
-      :hints="leaderHints"
-      @cancel="store.state.keyMode = ''"
-    />
-    <KeySequenceHud
-      :open="store.state.keyMode === 'resize'"
-      mode-label="RESIZE"
-      chord="H / J / K / L"
-      title="连续调整分屏比例"
-      :hints="resizeHints"
-      @cancel="store.state.keyMode = ''"
-    />
+    <KeyHud :store="store" me="" />
+
+    <!-- 搬到单独窗口里的标签 -->
+    <AwayWindow v-for="t in store.awayTabs.value" :key="t.id" :store="store" :tab="t" />
 
     <!-- 全局命令面板 (Mod+Shift+P，支持主题实时预览与 15 套图标热切) -->
     <CommandPalette

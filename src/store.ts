@@ -8,7 +8,7 @@ import {
   APP_ICON_VARIANTS, basename, clipboard, createStorage, dirname, fs, generateAppIconPngUri,
   getWindowState, notify, os, playSoundCue, pty, requestUserAttention, setAppBadge, setAppIcon,
   setMotionProfile, setWindowAlwaysOnTop, setWindowMinSize, setWindowTitle, setWindowTitlebar,
-  shell, toggleWindowFullscreen,
+  shell, showWindow, toggleWindowFullscreen,
   type AgentBlockKind, type AgentState, type AppIconVariantId, type MotionProfile,
   type PtyPaneMeta, type PtyServerInfo, type SystemSoundCue, type WindowTitlebarStyle,
 } from '@kuaw/vue';
@@ -28,8 +28,11 @@ export interface NexWindow {
   root: LayoutNode;
   activePaneId: number;
   zoomedPaneId: number | null;
+  /** 搬到单独的系统窗口里了。有这一项就是搬出去了，里面记着窗口大小和位置 */
+  away?: AwayBox;
   createdAt: number;
 }
+export interface AwayBox { width: number; height: number; x?: number; y?: number }
 
 export interface NexSession {
   id: string;
@@ -80,6 +83,7 @@ export interface NexPersistedPrefs {
 
 interface PersistedWindowSeed {
   name: string;
+  away?: AwayBox;
   tree: LayoutBlueprint;
 }
 
@@ -181,6 +185,12 @@ export function createNexStore() {
     prefs,
     previewThemeId: '' as string,
     isFullscreen: false,
+    /** 键盘在哪个单独窗口里，是那个标签的编号；空串 = 主窗口 */
+    frontId: '',
+    /** 查找栏开在哪个窗口，写法同上 */
+    findIn: '',
+    /** 每按一次查找加一，查找栏看到它变了就把键盘拿过来 */
+    findAsk: 0,
     keyMode: '' as '' | 'leader' | 'resize',
     // 浮层控制
     commandOpen: false,
@@ -206,11 +216,16 @@ export function createNexStore() {
     state.sessions.find(s => s.id === state.activeSessionId) ?? state.sessions[0],
   );
 
-  const activeWindow = computed<NexWindow | undefined>(() => {
-    const sess = activeSession.value;
-    if (!sess) return undefined;
-    return sess.windows.find(w => w.id === sess.activeWindowId) ?? sess.windows[0];
+  /** 主窗口里显示的标签。这个会话的标签全搬出去了，就是 undefined */
+  const mainTab = computed<NexWindow | undefined>(() => {
+    const inside = activeSession.value?.windows.filter(w => !w.away) ?? [];
+    return inside.find(w => w.id === activeSession.value?.activeWindowId) ?? inside[0];
   });
+  /** 搬到单独窗口里的标签，所有会话的都在这儿 */
+  const awayTabs = computed<NexWindow[]>(() => state.sessions.flatMap(s => s.windows.filter(w => w.away)));
+
+  /** 键盘所在的标签：分屏、关窗格、调字号这些操作都冲着它来 */
+  const activeWindow = computed<NexWindow | undefined>(() => awayTabs.value.find(w => w.id === state.frontId) ?? mainTab.value);
 
   const activePaneId = computed<number>(() => activeWindow.value?.activePaneId ?? 0);
   const activeSnapshot = computed<PtyPaneMeta | undefined>(() => state.panes[activePaneId.value]);
@@ -287,6 +302,7 @@ export function createNexStore() {
           activeWindowIndex: activeWinIdx,
           windows: sess.windows.map(win => ({
             name: win.name,
+            away: win.away,
             tree: serializeLayoutBlueprint(win.root, pid => ({
               cwd: resumes.get(pid)?.cwd || state.panes[pid]?.cwd || os.cwd(),
               title: state.panes[pid]?.title || win.name,
@@ -403,9 +419,13 @@ export function createNexStore() {
         state.panes[m.id] = m;
       }
       if (changed) scheduleSaveTopology(); // 不能等退出时再存：崩溃、断电都没有机会
-      const cur = activeSnapshot.value;
-      if (cur) void setWindowTitle(`${cur.title || basename(cur.cwd) || cur.cwd}${cur.gitBranch ? ` (${cur.gitBranch})` : ''} — Kex`);
+      if (mainTab.value) void setWindowTitle(tabTitle(mainTab.value));
     }).catch(() => {}).finally(() => { metaRun = undefined; });
+  }
+
+  function tabTitle(win: NexWindow): string {
+    const cur = state.panes[win.activePaneId];
+    return cur ? `${cur.title || basename(cur.cwd) || cur.cwd}${cur.gitBranch ? ` (${cur.gitBranch})` : ''} — Kex` : 'Kex';
   }
 
   function findPaneOwner(paneId: number): { sess: NexSession; win: NexWindow } | undefined {
@@ -425,8 +445,10 @@ export function createNexStore() {
     const owner = findPaneOwner(paneId);
     if (!owner) return;
     const { sess, win } = owner;
-    state.activeSessionId = sess.id;
-    sess.activeWindowId = win.id;
+    if (!win.away) { // 搬出去的标签在自己的窗口里，主窗口接着显示原来那个
+      state.activeSessionId = sess.id;
+      sess.activeWindowId = win.id;
+    }
     win.activePaneId = paneId;
     if (win.zoomedPaneId && win.zoomedPaneId !== paneId) {
       win.zoomedPaneId = null;
@@ -448,26 +470,58 @@ export function createNexStore() {
       : state.sessions.find(s => s.windows.some(w => w.id === windowId));
     if (!sess) return;
     const win = sess.windows.find(w => w.id === windowId);
-    if (!win) return;
-    state.activeSessionId = sess.id;
-    sess.activeWindowId = win.id;
-    focusPane(win.activePaneId);
+    if (win) focusPane(win.activePaneId);
+  }
+
+  // ---------- 把标签搬到单独的窗口 ----------
+  /** 单独窗口挂载时登记“把我弄到前面”的办法，见 TabWindow.vue */
+  const raisers = new Map<string, () => void>();
+
+  /** 把某个标签所在的系统窗口弄到前面来，不写就是主窗口 */
+  function raise(win?: NexWindow): void {
+    state.frontId = win?.away ? win.id : '';
+    if (win?.away) raisers.get(win.id)?.();
+    else void showWindow();
+  }
+  /** 用户点了通知、切换面板里的一项：切过去，并且让他看得见 */
+  function revealPane(paneId: number): void {
+    focusPane(paneId);
+    raise(findPaneOwner(paneId)?.win);
+  }
+
+  function moveAway(windowId = activeWindow.value?.id): void {
+    const win = state.sessions.flatMap(s => s.windows).find(w => w.id === windowId);
+    if (!win || win.away) return;
+    win.away = { width: 860, height: 560 };
+    saveTopologyNow();
+  }
+  /** 放回主窗口。里面的程序一直在跑，关掉窗口也走这里，不会结束它们 */
+  function bringBack(windowId = activeWindow.value?.id): void {
+    const sess = state.sessions.find(s => s.windows.some(w => w.id === windowId)), win = sess?.windows.find(w => w.id === windowId);
+    if (!sess || !win?.away) return;
+    win.away = undefined;
+    if (state.frontId === win.id) state.frontId = '';
+    if (state.findIn === win.id) closeFind();
+    sess.windows = [...sess.windows.filter(w => w !== win), win]; // 排到最后，和新开的标签一样
+    saveTopologyNow();
+  }
+  function toggleAway(windowId = activeWindow.value?.id): void {
+    if (awayTabs.value.some(w => w.id === windowId)) bringBack(windowId);
+    else moveAway(windowId);
   }
 
   function cycleWindow(step: 1 | -1): void {
-    const sess = activeSession.value;
-    if (!sess || sess.windows.length <= 1) return;
-    const curIdx = Math.max(0, sess.windows.findIndex(w => w.id === sess.activeWindowId));
-    const nextWin = sess.windows[(curIdx + step + sess.windows.length) % sess.windows.length];
-    if (nextWin) focusWindow(nextWin.id, sess.id);
+    const tabs = activeSession.value?.windows.filter(w => !w.away) ?? [], cur = mainTab.value;
+    if (!cur || tabs.length <= 1) return;
+    focusWindow(tabs[(tabs.indexOf(cur) + step + tabs.length) % tabs.length]!.id);
   }
 
   function focusSession(sessionId: string): void {
     const sess = state.sessions.find(s => s.id === sessionId);
     if (!sess) return;
     state.activeSessionId = sess.id;
-    const win = sess.windows.find(w => w.id === sess.activeWindowId) ?? sess.windows[0];
-    if (win) focusPane(win.activePaneId);
+    if (mainTab.value) focusPane(mainTab.value.activePaneId);
+    else scheduleSaveTopology();
   }
 
   /** 拖着换顺序。当前会话、当前标签记的是编号，不是第几个，所以挪了也不会切走 */
@@ -478,7 +532,7 @@ export function createNexStore() {
   function moveWindow(sessionId: string, from: number, to: number): void {
     const sess = state.sessions.find(s => s.id === sessionId);
     if (!sess) return;
-    sess.windows = moveItem(sess.windows, from, to);
+    sess.windows = [...moveItem(sess.windows.filter(w => !w.away), from, to), ...sess.windows.filter(w => w.away)]; // from、to 数的是标签栏上看得见的
     scheduleSaveTopology();
   }
 
@@ -547,7 +601,7 @@ export function createNexStore() {
   }
 
   async function createWindow(opts?: { sessionId?: string; name?: string; cwd?: string; cmd?: string; focus?: boolean }): Promise<NexWindow | null> {
-    const sess = (opts?.sessionId ? state.sessions.find(s => s.id === opts.sessionId) : undefined) ?? activeSession.value;
+    const sess = (opts?.sessionId ? state.sessions.find(s => s.id === opts.sessionId) : undefined) ?? sessionOfPane(activePaneId.value) ?? activeSession.value;
     if (!sess) {
       const created = await createSession({ name: opts?.name, cwd: opts?.cwd, cmd: opts?.cmd });
       return created?.windows[0] ?? null;
@@ -578,6 +632,7 @@ export function createNexStore() {
       if (opts?.focus !== false) {
         state.activeSessionId = sess.id;
         sess.activeWindowId = wid;
+        if (state.frontId) raise(); // 在单独窗口里按的新建：标签开在主窗口，把它叫到前面
       }
       await refreshPanes();
       saveTopologyNow();
@@ -592,8 +647,8 @@ export function createNexStore() {
     directionOrSide: SplitDirection | SplitSide,
     opts?: { cmd?: string; title?: string; cwd?: string; focus?: boolean },
   ): Promise<number> {
-    const sess = activeSession.value;
     const win = activeWindow.value;
+    const sess = sessionOfPane(activePaneId.value);
     if (!sess || !win) {
       const created = await createSession({ cmd: opts?.cmd, cwd: opts?.cwd, name: opts?.title });
       return created?.windows[0]?.activePaneId ?? 0;
@@ -643,8 +698,8 @@ export function createNexStore() {
       const wIdx = sess.windows.findIndex(w => w.id === win.id);
       if (wIdx >= 0) sess.windows.splice(wIdx, 1);
       if (sess.windows.length > 0) {
-        const fallbackWin = sess.windows[Math.max(0, wIdx - 1)]!;
-        if (sess.activeWindowId === win.id) {
+        const inside = sess.windows.filter(w => !w.away), fallbackWin = inside[Math.min(inside.length - 1, Math.max(0, wIdx - 1))];
+        if (sess.activeWindowId === win.id && fallbackWin) {
           sess.activeWindowId = fallbackWin.id;
           if (state.activeSessionId === sess.id) focusPane(fallbackWin.activePaneId);
         }
@@ -656,8 +711,7 @@ export function createNexStore() {
       if (state.activeSessionId === sess.id) {
         const fallback = state.sessions[Math.max(0, idx - 1)];
         state.activeSessionId = fallback?.id ?? '';
-        const fw = fallback?.windows[0];
-        if (fw) focusPane(fw.activePaneId);
+        if (mainTab.value) focusPane(mainTab.value.activePaneId);
       }
       saveTopologyNow();
       return;
@@ -746,9 +800,7 @@ export function createNexStore() {
     scheduleSaveTopology();
   }
 
-  function onSplitResize(splitId: string, ratio: number): void {
-    const win = activeWindow.value;
-    if (!win) return;
+  function onSplitResize(win: NexWindow, splitId: string, ratio: number): void {
     win.root = updateSplitRatio(win.root, splitId, ratio);
     scheduleSaveTopology();
   }
@@ -775,6 +827,16 @@ export function createNexStore() {
         await createWindow({ cwd: dir, name: basename(dir) || '目录' });
       }
     }
+  }
+
+  function openFind(windowId: string): void {
+    state.findIn = windowId;
+    state.findOpen = true;
+    state.findAsk++;
+  }
+  function closeFind(): void {
+    state.findOpen = false;
+    void runFind(''); // 顺带取消高亮
   }
 
   /** 查找并跳过去。step：0 = 刚改了关键词，1 = 更早的一处，-1 = 更新的一处；空关键词结束查找 */
@@ -967,6 +1029,7 @@ export function createNexStore() {
             root,
             activePaneId: firstPaneId,
             zoomedPaneId: null,
+            away: wSeed.away,
             createdAt: Date.now(),
           });
         }
@@ -1172,6 +1235,18 @@ export function createNexStore() {
     currentThemeObj,
     activeSession,
     activeWindow,
+    mainTab,
+    awayTabs,
+    raisers,
+    tabTitle,
+    raise,
+    revealPane,
+    moveAway,
+    bringBack,
+    toggleAway,
+    openFind,
+    closeFind,
+    scheduleSaveTopology,
     activePaneId,
     activeSnapshot,
     totalUnreadAlerts,

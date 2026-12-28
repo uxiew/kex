@@ -36,6 +36,7 @@ export const NEX_SHORTCUTS: readonly NexShortcutDef[] = [
   { id: 'pane.zoom', label: '最大化 / 还原当前分屏', group: '分屏', chord: 'Mod+Shift+Enter' },
   { id: 'pane.close', label: '关闭当前分屏窗格', group: '分屏', chord: 'Mod+W' },
   { id: 'pane.leader', label: '前缀序列 (分屏 / 调整尺寸模式 / 标签)', group: '分屏', chord: 'Ctrl+B' },
+  { id: 'tab.away', label: '标签搬到单独的窗口 / 放回主窗口', group: '会话与窗口', chord: 'Ctrl+B W' },
   { id: 'pane.prevPrompt', label: '跳至上一处命令提示符 (OSC 133)', group: '导航', chord: 'Mod+ArrowUp' },
   { id: 'pane.nextPrompt', label: '跳至下一处命令提示符 (OSC 133)', group: '导航', chord: 'Mod+ArrowDown' },
   { id: 'pane.focusLeft', label: '聚焦左侧分屏', group: '导航', chord: 'Mod+Alt+ArrowLeft' },

@@ -44,6 +44,7 @@ node scripts/kuaw.mjs release . --target macos --arch universal
 node scripts/typecheck.mjs
 node tests/e2e.mjs
 node tests/resume.mjs
+node tests/windows.mjs
 ```
 
 ## `kex` / `rex` 终端内多智能体编排示例
@@ -63,6 +64,14 @@ kex agent --state blocked --kind permission --name claude --msg "等待确认迁
 kex zoom --on                                               # 最大化当前分屏（再执行 --off 还原）
 kex close --pane "$PANE"                                    # 关闭分屏并自动剪枝回收布局树
 ```
+
+## 把标签放到单独的窗口
+
+在标签上点右键选“搬到单独的窗口”，或者按 `Ctrl+B W`。适合把日志、`claude` 放到另一块屏幕上看。
+
+- **程序不会停**，只是换个地方显示。关掉那个窗口，标签就回到主窗口，里面的东西照样在跑。
+- 分屏、查找、关窗格这些快捷键在单独窗口里一样能用；新建标签、切换面板、设置开在主窗口。
+- 重启 Kex 后，搬出去的标签还在单独的窗口里，大小和位置照旧（Linux 的 Wayland 桌面不许应用自己定位置）。
 
 ## 重启后接着跑
 
@@ -95,6 +104,7 @@ kex close --pane "$PANE"                                    # 关闭分屏并自
 | `Mod+D` / `Mod+Shift+D` | 向右垂直分屏 / 向下水平分屏 |
 | `Mod+Alt+方向键` | 按几何方位在相邻分屏间移动焦点 |
 | `Mod+Shift+Enter` | 最大化 / 还原当前焦点分屏 |
+| `Ctrl+B W` | 标签搬到单独的窗口 / 放回主窗口 |
 | `Ctrl+B` / `Ctrl+B R` | 唤起 `which-key` 前缀导航 / 进入 `H/J/K/L` 连续调整分屏比例模式 |
 | `Mod+ArrowUp` / `Mod+ArrowDown` | 基于 OSC 133 提示符索引跳至上/下一处历史命令起点 |
 | `Mod+K` / `Mod+Shift+P` | 快速切换会话与窗口 / 打开全局命令面板（上下键实时预览主题与图标） |

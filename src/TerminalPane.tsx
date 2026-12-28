@@ -4,12 +4,13 @@ import { computed, defineComponent, nextTick, onMounted, ref, shallowRef, watch 
 import { pty, Terminal, Text, View, type PtyTheme, type TerminalHandle } from '@kuaw/vue';
 import { ContextMenu, Progress, UiIcon, type UiMenuItem } from '@kuaw/ui';
 import { APP_KEYS, chord } from './keymap.ts';
-import { stateDotClass, type NexStore } from './store.ts';
+import { stateDotClass, type NexStore, type NexWindow } from './store.ts';
 
 export const TerminalPane = defineComponent({
   name: 'TerminalPane',
   props: {
     paneId: { type: Number, required: true },
+    tab: { type: Object as () => NexWindow, required: true },
     store: { type: Object as () => NexStore, required: true },
     zoomed: { type: Boolean, default: false },
     /** 旁边还有别的窗格：没焦点的要压暗，不然看不出按键会进哪一个 */
@@ -23,14 +24,14 @@ export const TerminalPane = defineComponent({
       const t = p.store.currentThemeObj.value;
       return { foreground: t.foreground, background: t.background, cursor: t.cursor, selection: t.selection, palette: t.ansi };
     });
-    const active = computed(() => p.store.activePaneId.value === p.paneId);
-    const covered = computed(() => st.commandOpen || st.switcherOpen || st.settingsOpen);
+    const active = computed(() => p.tab.activePaneId === p.paneId); // 每个窗口各有一个
+    const covered = computed(() => !p.tab.away && (st.commandOpen || st.switcherOpen || st.settingsOpen)); // 弹窗都开在主窗口，挡不到单独窗口
     const take = () => { if (active.value && !covered.value) void nextTick(() => term.value?.focus()); };
     onMounted(take);
     watch([active, covered], take); // 切到这个窗格，或者挡着它的弹窗关了：键盘还给终端
     watch(() => st.findOpen, open => { if (!open) take(); }); // 查找栏不挡终端：开着时照样能分屏、切窗格，只在关掉时把键盘还回来
     // 前缀键和调尺寸期间键盘归应用。必须同步触发：按键来得快时，模式可能在同一拍里开了又关，攒着处理就漏掉"还回去"那次
-    watch(() => st.keyMode, m => { if (active.value) void pty.holdKeys(p.paneId, m !== ''); }, { flush: 'sync' });
+    watch(() => st.keyMode, m => { if (p.store.activePaneId.value === p.paneId) void pty.holdKeys(p.paneId, m !== ''); }, { flush: 'sync' });
 
     const on = (fn: () => void) => () => { p.store.focusPane(p.paneId); fn(); };
     const menu = (): UiMenuItem[] => [
@@ -44,6 +45,7 @@ export const TerminalPane = defineComponent({
       { id: 'prev-prompt', label: '上一条命令', icon: 'chevronUp', shortcut: chord('Mod+↑'), onSelect: on(() => p.store.jumpToPrompt(-1)) },
       { id: 'next-prompt', label: '下一条命令', icon: 'chevronDown', shortcut: chord('Mod+↓'), onSelect: on(() => p.store.jumpToPrompt(1)) },
       { id: 'reveal', label: '在文件管理器中显示目录', icon: 'folderOpen', onSelect: () => { void p.store.revealPaneCwd(p.paneId); } },
+      { id: 'away', label: p.tab.away ? '标签放回主窗口' : '标签搬到单独的窗口', icon: p.tab.away ? 'minimize' : 'maximize', shortcut: 'Ctrl+B W', onSelect: () => p.store.toggleAway(p.tab.id) },
       { separator: true },
       { id: 'close', label: '关闭窗格', icon: 'trash', shortcut: chord('Mod+W'), danger: true, onSelect: () => { void p.store.closePane(p.paneId); } },
     ];
