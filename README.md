@@ -12,7 +12,7 @@
 - **`kex`（同构别名 `rex`）本地多智能体编排 CLI**：自动在 `127.0.0.1` 随机端口启动 256-bit CSPRNG Bearer Token（`server.json` `0600`）控制服务，终端内脚本或 AI 智能体可直接编排会话与兄弟分屏。
 - **系统原生桌面体验、15 套实时图标与四合一主题工坊**：沉浸式 `hiddenInset` / 无边框标题栏（`<WindowTitlebar>`）、原生顶部应用菜单栏、15 套程序化 SDF PNG 应用图标实时热切、7 种 22.05kHz PCM 合成状态耳标音（带独立音量与试听）、3 档全局动效（`snappy / natural / off`）、`Ctrl+B` 前缀与 `Resize Mode` 实时提示胶囊（`<KeySequenceHud>`），内置 10 套精选配色并支持一键导入 **Ghostty、iTerm2 `.itermcolors`、Nex JSON 与 Windows Terminal JSON** 主题。
 
-## 单文件跨平台体积（v0.1.0 实测）
+## 单文件跨平台体积（v0.2.0 实测）
 
 | 平台目标 | 单文件可执行体积 | 动态库依赖 |
 | --- | --- | --- |
@@ -22,12 +22,12 @@
 
 ## 快速上手
 
-需要 Node.js `>= 24` 和 zig `0.17`（用来编译终端引擎，第一次要等两分钟左右；没装会报“找不到 zig”）。把 `kuaw` 仓库克隆在同级目录 `../kuaw`，或用 `KUAW_ROOT` 指过去：
+需要 Node.js `>= 24` 和 zig `0.17`（用来编译终端引擎，第一次要等两分钟左右；没装会报“找不到 zig”）。工具链按 `KUAW_ROOT` → `node_modules/@kuaw/cli`（`^0.8.0`）→ 同级 `../kuaw` 顺序自动解析：
 
 ```bash
-git clone https://github.com/uxiew/kuaw.git
 git clone https://github.com/uxiew/kex
 cd kex
+pnpm install   # 若同级已有 ../kuaw 或设置了 KUAW_ROOT，未安装 node_modules 也能直接运行
 
 # 启动开发模式（支持 < 30ms 状态保持热更新）
 node scripts/kuaw.mjs dev .
@@ -37,15 +37,11 @@ node scripts/kuaw.mjs build . --target macos
 node scripts/kuaw.mjs build . --target windows
 node scripts/kuaw.mjs build . --target linux
 
-# 生成正式桌面安装包（.app/.dmg、.exe/.zip、.deb/.tar.gz）
-node scripts/kuaw.mjs release . --target macos --arch universal
+# 一键生成正式桌面安装包与 SHA256SUMS.txt（配了 KUAW_UPDATE_PRIVKEY 时自动签发 latest.json 与 .delta 增量补丁）
+node scripts/release.mjs --out ./rel
 
-# 运行严格类型检查与 ASan + UBSan 端到端验收测试
-node scripts/typecheck.mjs
-node tests/e2e.mjs
-node tests/resume.mjs
-node tests/windows.mjs
-node tests/update.mjs
+# 运行严格类型检查、纯 npm 独立安装门禁与 ASan + UBSan 端到端验收测试
+pnpm test
 ```
 
 ## `kex` / `rex` 终端内多智能体编排示例
@@ -90,19 +86,17 @@ open 'kex://open?path=/Users/me/code/kuaw'     # 链接，可以写在文档、�
 
 设置 → 音效、恢复与 rex 控制面 最上面有“检查更新”。只下载变了的部分（改一行代码，实测 154 KB，整包是 2169 KB），下好后点“重启并更新”，标签、目录和正在跑的程序都会回来。
 
-**现在还看不到这颗按钮**：Kex 没有正式的发布地址，`package.json` 里没写 `kuaw.update`。自己发布的话：
+**启用正式签名自更新**：`scripts/release.mjs` 会从 Ed25519 私钥自动派生公钥、注入构建副本（不污染工作区 `package.json`），并一次产出四端安装包、`latest.json`、`*.delta` 增量补丁与 `SHA256SUMS.txt`：
 
-1. `node scripts/kuaw.mjs update-keygen --out ./keys`，私钥收好，别提交进仓库。
-2. 在 `package.json` 的 `kuaw` 里加上 `"update": { "url": "https://你的地址/latest.json", "publicKey": "上一步打印的公钥" }`。
-3. 每次发版改 `version`，出好安装包后签一份清单，`site` 目录里就是要上传的全部文件：
+1. 生成一次密钥对：`node scripts/kuaw.mjs update-keygen --out ./keys`，将 64 位私钥种子存入 GitHub Secrets 的 `KUAW_UPDATE_PRIVKEY`（切勿提交进仓库）。
+2. 推送 `v*` 标签（如 `v0.2.0`）触发 `.github/workflows/ci.yml`，或在本机一键签发：
 
 ```bash
-node scripts/kuaw.mjs release . --target all --out ./rel
-node scripts/kuaw.mjs update-sign --update-version 0.1.1 --app-id dev.kuaw.kex --key ./keys/kuaw-update.key \
-  --base-url https://你的地址 --out ./site/latest.json ./rel/Kex.app ./rel/kex-0.1.1-windows-x64.exe
+KUAW_UPDATE_PRIVKEY="$(cat ./keys/kuaw-update.key)" node scripts/release.mjs \
+  --base-url https://你的地址 --out ./rel
 ```
 
-用 `.deb` 装的 Linux 版更新不了自己：程序在 `/usr` 下，归系统管，要用包管理器升级。解压 `.tar.gz` 用的可以，把里面的 `kex` 也写进上面那条命令就行。
+用 `.deb` 装的 Linux 版更新不了自己：程序在 `/usr` 下，归系统管，要用包管理器升级。解压 `.tar.gz` 用的可以，`scripts/release.mjs` 会自动把其中的 Linux 单文件可执行程序一并签入 `latest.json`。
 
 ## 重启后接着跑
 

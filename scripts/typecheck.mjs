@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 使用 vue-tsc 对 Kex 全量 .vue 与 .tsx/.ts 源码执行严格模板与类型检查。
+// 使用 vue-tsc 对 Kex 全量 .vue 与 .tsx/.ts 源码执行严格模板与类型检查（兼容 npm 独立安装态与 kuaw 源码联调态）。
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -25,6 +25,7 @@ const baseCfg = JSON.parse(readFileSync(join(PROJECT_ROOT, 'tsconfig.json'), 'ut
 const paths = tc.mode === 'repo'
   ? {
       '@kuaw/vue': [join(tc.kuawRoot, 'packages/vue/src/index.ts')],
+      '@kuaw/vue/env': [join(tc.kuawRoot, 'packages/vue/src/env.d.ts')],
       '@kuaw/vue/jsx-runtime': [join(tc.kuawRoot, 'packages/vue/src/jsx-runtime.ts')],
       '@kuaw/vue/jsx-dev-runtime': [join(tc.kuawRoot, 'packages/vue/src/jsx-runtime.ts')],
       '@kuaw/vue/hmr': [join(tc.kuawRoot, 'packages/vue/src/hmr.ts')],
@@ -38,9 +39,6 @@ const paths = tc.mode === 'repo'
     };
 
 const include = [join(PROJECT_ROOT, 'src')];
-if (tc.mode === 'repo') {
-  include.push(join(tc.kuawRoot, 'packages/vue/src/env.d.ts'));
-}
 
 const tmpDir = join(tmpdir(), `kex-typecheck-${process.pid}`);
 mkdirSync(tmpDir, { recursive: true });
@@ -71,4 +69,4 @@ if (r.status !== 0) {
   console.error(`${r.stdout}${r.stderr}`.trim());
   process.exit(r.status ?? 1);
 }
-console.log('✓ Kex vue-tsc 严格类型检查通过（0 错误）');
+console.log(`✓ Kex vue-tsc 严格类型检查通过（0 错误，模式：${tc.mode}）`);

@@ -4,13 +4,10 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { PROJECT_ROOT, resolveKuawToolchain } from '../scripts/kuaw.mjs';
+import { PROJECT_ROOT, resolveKuawRepo } from '../scripts/kuaw.mjs';
 
 export { PROJECT_ROOT };
-export const tc = resolveKuawToolchain();
-if (tc.mode !== 'repo') {
-  throw new Error('端到端 ASan 无头宿主测试需要提供 kuaw 源码目录（../kuaw 或 KUAW_ROOT）');
-}
+export const tc = resolveKuawRepo();
 
 const buildDir = resolve(
   process.env.KUAW_BUILD_DIR || (process.platform === 'win32' ? join(tmpdir(), 'kuaw-build') : '/tmp/kuaw-build'),

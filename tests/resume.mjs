@@ -7,26 +7,32 @@ import { assertGate, buildHost, bundleApp, finish, hlAsan, launch, PROJECT_ROOT,
 const at = (...p) => join(workDir, ...p), bundle = at('app.mjs');
 for (const d of ['bin', 'zd', 'claude/sessions', 'claude/projects/x', 'data/kex']) mkdirSync(at(d), { recursive: true });
 const script = (name, text) => writeFileSync(at('bin', name), `#!${process.execPath}\n${text}`, { mode: 0o755 });
+writeFileSync(at('bin/package.json'), '{"type":"module"}\n');
 
 script('claude', `
-const fs = require('fs'), path = require('path'), D = process.env.CLAUDE_CONFIG_DIR, args = process.argv.slice(2);
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+const D = process.env.CLAUDE_CONFIG_DIR, args = process.argv.slice(2);
 const save = () => fs.writeFileSync(path.join(D, 'sessions', process.pid + '.json'), JSON.stringify({ pid: process.pid, sessionId: id, kind: args.includes('-p') ? 'sdk' : 'interactive' }));
 const log = () => path.join(D, 'projects/x', id + '.jsonl'), title = () => process.stdout.write('\\x1b]0;✳ Claude Code\\x07');
 let id = args[args.indexOf('--resume') + 1];
-if (!args.includes('--resume')) id = require('crypto').randomUUID();
+if (!args.includes('--resume')) id = crypto.randomUUID();
 else if (!fs.existsSync(log())) { console.log('No conversation found with session ID: ' + id); process.exit(1); }
 console.log('RUN[' + args.join(' ') + '] VIA[' + (process.env.VIA ?? '') + ']');
 title();
 setTimeout(() => { save(); console.log('READY'); }, 1000);
-require('readline').createInterface({ input: process.stdin }).on('line', l => {
+readline.createInterface({ input: process.stdin }).on('line', l => {
   if (l === 'say') { fs.writeFileSync(log(), '{}'); title(); console.log('SAID ' + id); }
-  if (l === '/clear') { id = require('crypto').randomUUID(); title(); setTimeout(() => { save(); console.log('CLEARED'); }, 300); }
+  if (l === '/clear') { id = crypto.randomUUID(); title(); setTimeout(() => { save(); console.log('CLEARED'); }, 300); }
   if (l === '/exit') process.exit(0);
 });`);
 script('pi', `
+import crypto from 'node:crypto';
 const [t, enc] = [process.env.OSC7577_TOKEN, s => Buffer.from(s).toString('base64')];
 const body = 'pid=' + process.pid + ':time=' + Math.floor(Date.now() / 1000) + ':argv=' + ['pi', '--session', '015d3962-6f9e-45c3-92bc-c7cef5068215'].map(enc).join(',');
-process.stdout.write('\\x1b]7577;' + body + ':mac=' + require('crypto').createHash('sha256').update(body + ':' + t).digest('hex') + '\\x1b\\\\');
+process.stdout.write('\\x1b]7577;' + body + ':mac=' + crypto.createHash('sha256').update(body + ':' + t).digest('hex') + '\\x1b\\\\');
 console.log('PI[' + process.argv.slice(2).join(' ') + ']');
 setInterval(() => {}, 1e6);`);
 // 用户可能给 claude 定义了同名函数或别名（加代理、加环境变量之类），恢复时要照样经过它。按目录切换，三种情况一次测完

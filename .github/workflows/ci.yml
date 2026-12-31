@@ -2,15 +2,28 @@ name: Kex CI & Multi-Platform Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'ci/**']
     tags: ['v*']
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+# 同分支或 PR 连续推送时自动回收旧流水线，腾出 macOS arm64 并发槽位；v* 发版标签绝不自动取消
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+permissions:
+  contents: read
+
+env:
+  ZIG_VERSION: 0.17.0 # libghostty-vt 要求 0.17.x；zig master 已升 0.18-dev，多出的 clang 警告会被 -Werror 拦下
 
 jobs:
   verify-and-build:
-    name: Typecheck, ASan E2E & Cross-Platform Single-File Binaries
+    name: Typecheck, Standalone npm, ASan E2E & Cross-Platform Binaries
     runs-on: macos-15
+    timeout-minutes: 45
     env:
       KUAW_BUILD_DIR: /tmp/kuaw-build
     steps:
@@ -25,6 +38,13 @@ jobs:
         with:
           path: kex
 
+      - name: Check that the tag matches kex/package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: kex
+        run: |
+          VERSION="$(jq -r .version package.json)"
+          test "$GITHUB_REF_NAME" = "v$VERSION" || { echo "tag $GITHUB_REF_NAME != package.json version $VERSION"; exit 1; }
+
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
 
@@ -32,21 +52,43 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '24'
+          cache: 'pnpm'
+          cache-dependency-path: kuaw/pnpm-lock.yaml
 
-      - name: Setup Zig 0.17 cross-compiler
+      - name: Setup Zig 0.17.0 cross-compiler
         uses: mlugg/setup-zig@v2
         with:
-          version: master
-          use-cache: true
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: false
+
+      - name: Cache locked upstream native sources
+        uses: actions/cache@v4
+        with:
+          path: /tmp/kuaw-build/src
+          key: kex-kuaw-src-macos-${{ env.ZIG_VERSION }}-${{ hashFiles('kuaw/native/scripts/*.mjs') }}
+          restore-keys: |
+            kex-kuaw-src-macos-${{ env.ZIG_VERSION }}-
+
+      - name: Cache content-addressed native objects
+        uses: actions/cache@v4
+        with:
+          path: /tmp/kuaw-build/obj
+          key: kex-kuaw-obj-macos-${{ env.ZIG_VERSION }}-${{ hashFiles('kuaw/native/**') }}
+          restore-keys: |
+            kex-kuaw-obj-macos-${{ env.ZIG_VERSION }}-
 
       - name: Install kuaw workspace dependencies
         working-directory: kuaw
         run: pnpm install --frozen-lockfile
 
-      - name: Run Kex vue-tsc typecheck & ASan + UBSan E2E suite
+      - name: Turn animations back on
+        run: defaults write com.apple.universalaccess reduceMotion -bool false
+
+      - name: Run Kex vue-tsc, standalone npm gate & ASan + UBSan E2E suite
         working-directory: kex
         run: |
           node scripts/typecheck.mjs
+          node tests/npm.mjs
           node tests/e2e.mjs
           node tests/resume.mjs
           node tests/windows.mjs
@@ -59,3 +101,49 @@ jobs:
           node scripts/kuaw.mjs build . --target windows --out /tmp/kuaw-build/dist/kex-windows-x64.exe
           node scripts/kuaw.mjs build . --target linux --arch x64 --out /tmp/kuaw-build/dist/kex-linux-x64
           ls -lh /tmp/kuaw-build/dist/kex-*
+
+      # 打 v* 标签时趁已拿到的 macos-15 与热编译缓存一次打齐四端安装包（配了 KUAW_UPDATE_PRIVKEY 时自动内嵌公钥并签发 latest.json + .delta）
+      - name: Build desktop release installers and Ed25519 .delta manifest
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: kex
+        env:
+          KUAW_UPDATE_PRIVKEY: ${{ secrets.KUAW_UPDATE_PRIVKEY }}
+        run: node scripts/release.mjs --out /tmp/kex-release
+
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: kex-release
+          path: /tmp/kex-release/*
+          if-no-files-found: error
+
+      - name: Prune transient native build artifacts before cache save
+        if: always()
+        working-directory: kuaw
+        run: |
+          node native/scripts/build-native.mjs clean-cache || true
+          rm -f /tmp/kuaw-build/src/*.tar.gz
+
+  publish:
+    name: Publish installers and update manifest to GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [verify-and-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kex-release
+          path: /tmp/kex-release
+
+      - name: Verify release artifact SHA-256 checksums
+        run: cd /tmp/kex-release && sha256sum -c SHA256SUMS.txt
+
+      - name: Upload installers, latest.json and .delta patches to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" /tmp/kex-release/* --clobber
