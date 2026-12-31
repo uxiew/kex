@@ -3,7 +3,7 @@ import { computed, ref, shallowRef } from 'vue';
 import {
   APP_ICON_VARIANTS, basename, clipboard, fs, hasExtension, keychain,
   openFileDialog, playSoundCue,
-  type MotionProfile, type SystemSoundCue, type WindowTitlebarStyle,
+  type MotionProfile, type PtyCursorShape, type SystemSoundCue, type WindowTitlebarStyle,
 } from '@kuaw/native';
 import {
   Dialog, Input, ScrollView, Text, useHotkey, View, type KeyEvent,
@@ -70,6 +70,13 @@ const titlebarOptions = [
 const paneStyleOptions = [
   { label: 'Compact 沉浸无栏', value: 'compact' },
   { label: 'Comfortable 标题与端口栏', value: 'comfortable' },
+];
+
+const cursorShapeOptions = [
+  { label: 'Auto 跟随程序', value: 'auto' },
+  { label: 'Block 方块', value: 'block' },
+  { label: 'Bar 竖线', value: 'bar' },
+  { label: 'Underline 底线', value: 'underline' },
 ];
 
 const closeConfirmOptions = [
@@ -282,6 +289,42 @@ function installSkillsToAgents() {
                   @update:model-value="v => { void props.store.setTitlebar(v as WindowTitlebarStyle); }"
                 />
               </Field>
+            </View>
+
+            <View class="col gap-8 p-10 rounded-7 bg-control border-1 border-line">
+              <View class="row items-center justify-between gap-12 wrap">
+                <Field label="终端光标形态 (Cursor Shape)">
+                  <SegmentedControl
+                    :model-value="props.store.state.prefs.cursorShape"
+                    :options="cursorShapeOptions"
+                    size="xs"
+                    @update:model-value="v => props.store.setCursorShape(v as PtyCursorShape)"
+                  />
+                </Field>
+                <Tag
+                  tone="accent"
+                  size="sm"
+                  mono
+                  :label="props.store.effectiveCursorGlideMs.value > 0 ? `120Hz 弹簧响应 ${props.store.effectiveCursorGlideMs.value}ms` : '瞬移无缓动'"
+                />
+              </View>
+              <View class="row items-center gap-16 wrap">
+                <Switch
+                  :model-value="props.store.state.prefs.cursorGlide"
+                  label="光标临界阻尼弹簧滑行 (Cursor Glide)"
+                  @update:model-value="v => props.store.setCursorGlide(v)"
+                />
+                <Switch
+                  :model-value="props.store.state.prefs.cursorBlink"
+                  label="聚焦智能闪烁 (打字常亮)"
+                  @update:model-value="v => props.store.setCursorBlink(v)"
+                />
+                <Switch
+                  :model-value="props.store.state.prefs.smoothScroll"
+                  label="触控板亚行像素级平滑回滚"
+                  @update:model-value="v => props.store.setSmoothScroll(v)"
+                />
+              </View>
             </View>
 
             <Separator label="终端等宽字体族、字号与行高 (支持逗号分隔回退与 Nerd Font 图标)" />

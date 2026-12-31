@@ -166,6 +166,10 @@ export const TerminalPane = defineComponent({
               theme={theme.value}
               leader={p.store.shortcutFor('pane.leader')}
               appKeys={APP_KEYS}
+              cursorShape={st.prefs.cursorShape}
+              cursorBlink={st.prefs.cursorBlink}
+              cursorGlide={p.store.effectiveCursorGlideMs.value}
+              smoothScroll={st.prefs.smoothScroll}
               ariaLabel={`终端 ${p.paneId}`}
               class="grow"
               onFocus={() => { if (!active.value) p.store.focusPane(p.paneId); }}

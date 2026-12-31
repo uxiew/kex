@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
 import {
   APP_ICON_VARIANTS, basename, clipboard, onAppMenu, onLaunch,
   quitApp, setAppMenu, showWindow, type AgentState,
 } from '@kuaw/native';
 import {
   Popover, ScrollView, Split, Text, Tooltip,
-  useTray, useViewport, useWindowPersist, View,
+  useAnimate, useTray, useViewport, useWindowPersist, View, type NodeHandle,
 } from '@kuaw/vue';
 import {
   Alert, AlertDialog, Badge, CommandPalette, ContextMenu, Empty, SegmentedControl, Sortable, Spinner, Tag, ToastHost,
@@ -407,6 +407,17 @@ const commandItems = computed<CommandItem[]>(() => {
       },
     },
     {
+      id: 'cmd.cursorGlide',
+      group: '工作台',
+      label: `Toggle Cursor Spring Glide: ${store.state.prefs.cursorGlide ? '关闭' : '开启'}终端光标 120Hz 临界阻尼弹簧滑行`,
+      icon: 'spark',
+      badge: store.effectiveCursorGlideMs.value > 0 ? `${store.effectiveCursorGlideMs.value}ms` : 'Off',
+      keywords: ['cursor', 'glide', 'spring', 'smooth', 'animation'],
+      onSelect: () => {
+        store.setCursorGlide(!store.state.prefs.cursorGlide);
+      },
+    },
+    {
       id: 'cmd.find',
       group: '工作台',
       label: 'Find in Terminal: 搜索终端历史回滚',
@@ -581,6 +592,40 @@ const sortedActivities = computed<AgentActivityItem[]>(() => {
 
 const totalBadges = computed(() => Math.max(store.totalUnreadAlerts.value, store.unreadActivityCount.value));
 const activeWindows = computed(() => store.activeSession.value?.windows.filter(w => !w.away) ?? []);
+const tabRefs = new Map<string, NodeHandle>();
+const tabXs = new Map<string, number>();
+const animTab = useAnimate();
+
+function bindTabRef(id: string, el: unknown) {
+  if (el && typeof (el as NodeHandle).measure === 'function') {
+    const node = el as NodeHandle;
+    tabRefs.set(id, node);
+    void node.measure().then(r => { if (r) tabXs.set(id, r.x); });
+  } else {
+    tabRefs.delete(id);
+  }
+}
+
+watch(
+  () => store.mainTab.value?.id ?? '',
+  (nowId, oldId) => {
+    if (!nowId || !oldId || nowId === oldId || store.state.prefs.motionProfile === 'off' || activeWindows.value.length < 2) return;
+    const fromX = tabXs.get(oldId) ?? null;
+    void nextTick(async () => {
+      for (const [id, n] of tabRefs) {
+        void n.measure().then(r => { if (r) tabXs.set(id, r.x); });
+      }
+      const target = tabRefs.get(nowId);
+      const rect = await target?.measure();
+      if (rect) tabXs.set(nowId, rect.x);
+      if (target && rect && fromX !== null && Math.abs(fromX - rect.x) > 2) {
+        const delta = Math.max(-180, Math.min(180, fromX - rect.x));
+        void animTab(target, { from: { x: delta }, to: { x: 0 }, duration: 185, easing: 'spring' });
+      }
+    });
+  },
+  { flush: 'post' },
+);
 const tabMenu = (win: NexWindow): UiMenuItem[] => [
   { id: 'rename', label: '重命名标签…', icon: 'fileCode', shortcut: 'Ctrl+B ,', onSelect: () => store.openRenameWindow(win.id) },
   { id: 'mute', label: win.muted ? '取消静音通知' : '静音此标签通知', icon: win.muted ? 'bell' : 'bellOff', shortcut: 'Ctrl+B Q', onSelect: () => store.toggleWindowMute(win.id) },
@@ -649,6 +694,7 @@ function tabFirstPort(win: NexWindow): number {
                 <template #default="{ item: win }">
                   <ContextMenu :items="tabMenu(win)">
                     <View
+                      :ref="el => bindTabRef(win.id, el)"
                       role="button"
                       :aria-label="`标签 ${win.name}`"
                       :class="`row items-center gap-6 px-10 h-26 rounded-6 ${activeWindows.length > 1 && win.id === store.mainTab.value?.id ? 'bg-control' : ''}`"

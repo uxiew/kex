@@ -139,6 +139,11 @@ const cliSnippet = computed(() => [
             {{ props.store.state.prefs.paneStyle === 'comfortable' ? 'Comfortable（独立标题与端口栏）' : 'Compact（沉浸全屏无栏）' }}
           </Text>
         </DescriptionsItem>
+        <DescriptionsItem label="终端光标与丝滑动效">
+          <Text class="text-12 mono text-text">
+            {{ `${props.store.state.prefs.cursorShape} · ${props.store.effectiveCursorGlideMs.value > 0 ? `${props.store.effectiveCursorGlideMs.value}ms 弹簧跟随` : '瞬移'} · ${props.store.state.prefs.smoothScroll ? '亚行平滑回滚' : '整行回滚'}` }}
+          </Text>
+        </DescriptionsItem>
         <DescriptionsItem label="长命令提醒阈值">
           <Text class="text-12 mono text-text">
             {{ props.store.state.prefs.commandNotifySec > 0 ? `>= ${props.store.state.prefs.commandNotifySec}s (OSC 133)` : '已关闭' }}

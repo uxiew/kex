@@ -146,7 +146,8 @@ assertGate(
   'scripts/release.mjs 在纯 npm 模式下产出安装包 + Ed25519 latest.json + .delta (< 1/3 体积) + SHA256SUMS.txt，且不污染工作区 package.json',
   relRes.status === 0 &&
     pkgBefore === pkgAfter &&
-    manifest?.version === '0.5.0' &&
+    manifest?.version === JSON.parse(pkgBefore).version &&
+    manifest?.version === '0.6.0' &&
     manifest?.appId === 'dev.kuaw.kex' &&
     hasDelta &&
     sumsValid,

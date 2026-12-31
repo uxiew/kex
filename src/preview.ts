@@ -36,7 +36,21 @@ export interface DiffLine {
   readonly oldNo: number | null;
   readonly newNo: number | null;
   readonly text: string;
+  readonly spans?: readonly SpanRange[];
 }
+
+export type DiffRenderChunk =
+  | { readonly kind: 'line'; readonly index: number; readonly line: DiffLine }
+  | {
+      readonly kind: 'fold';
+      readonly id: string;
+      readonly count: number;
+      readonly startOldNo: number;
+      readonly endOldNo: number;
+      readonly startNewNo: number;
+      readonly endNewNo: number;
+      readonly lines: readonly DiffLine[];
+    };
 
 export interface DiffHunk {
   readonly header: string;
@@ -392,7 +406,204 @@ export function parseMarkdownDocument(source: string, searchQuery = ''): Markdow
   return blocks;
 }
 
-/** 解析 Unified Git Diff 或 git show 输出，生成可点击跳转到具体行号的文件变更卡片 */
+interface WordToken {
+  readonly start: number;
+  readonly end: number;
+  readonly tok: string;
+}
+
+function tokenizeDiffWords(text: string): WordToken[] {
+  const out: WordToken[] = [];
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    if (isIdentChar(c)) {
+      let j = i + 1;
+      while (j < n && isIdentChar(text.charCodeAt(j))) j++;
+      out.push({ start: i, end: j, tok: text.slice(i, j) });
+      i = j;
+      continue;
+    }
+    if (c === 32 || c === 9) {
+      let j = i + 1;
+      while (j < n && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9)) j++;
+      out.push({ start: i, end: j, tok: text.slice(i, j) });
+      i = j;
+      continue;
+    }
+    const step = c >= 0xd800 && c <= 0xdbff && i + 1 < n ? 2 : 1;
+    out.push({ start: i, end: i + step, tok: text.slice(i, i + step) });
+    i += step;
+  }
+  return out;
+}
+
+function buildChangedTokenSpans(
+  tokens: readonly WordToken[],
+  keptMask: Uint8Array,
+  bgColor: string,
+): { spans: SpanRange[]; changedChars: number } {
+  const spans: SpanRange[] = [];
+  let changedChars = 0;
+  let runStart = -1;
+  let runEnd = -1;
+  for (let i = 0; i < tokens.length; i++) {
+    if (keptMask[i]) {
+      if (runStart >= 0) {
+        spans.push({ start: runStart, end: runEnd, backgroundColor: bgColor, bold: true });
+        runStart = -1;
+      }
+      continue;
+    }
+    const t = tokens[i]!;
+    changedChars += t.end - t.start;
+    if (runStart < 0) runStart = t.start;
+    runEnd = t.end;
+  }
+  if (runStart >= 0) {
+    spans.push({ start: runStart, end: runEnd, backgroundColor: bgColor, bold: true });
+  }
+  return { spans, changedChars };
+}
+
+function computeWordDiffPair(
+  delText: string,
+  addText: string,
+): { delSpans: SpanRange[]; addSpans: SpanRange[] } | null {
+  if (!delText || !addText || delText === addText || delText.length > 600 || addText.length > 600) return null;
+  const dToks = tokenizeDiffWords(delText);
+  const aToks = tokenizeDiffWords(addText);
+  let pre = 0;
+  const minLen = Math.min(dToks.length, aToks.length);
+  while (pre < minLen && dToks[pre]!.tok === aToks[pre]!.tok) pre++;
+  let suf = 0;
+  while (
+    suf < dToks.length - pre &&
+    suf < aToks.length - pre &&
+    dToks[dToks.length - 1 - suf]!.tok === aToks[aToks.length - 1 - suf]!.tok
+  ) {
+    suf++;
+  }
+  const dKept = new Uint8Array(dToks.length);
+  const aKept = new Uint8Array(aToks.length);
+  for (let i = 0; i < pre; i++) { dKept[i] = 1; aKept[i] = 1; }
+  for (let i = 0; i < suf; i++) {
+    dKept[dToks.length - 1 - i] = 1;
+    aKept[aToks.length - 1 - i] = 1;
+  }
+  const dMidLen = dToks.length - pre - suf;
+  const aMidLen = aToks.length - pre - suf;
+  if (dMidLen > 0 && aMidLen > 0 && dMidLen <= 80 && aMidLen <= 80) {
+    const cols = aMidLen + 1;
+    const dp = new Uint16Array((dMidLen + 1) * cols);
+    for (let i = dMidLen - 1; i >= 0; i--) {
+      const dTok = dToks[pre + i]!.tok;
+      for (let j = aMidLen - 1; j >= 0; j--) {
+        dp[i * cols + j] = dTok === aToks[pre + j]!.tok
+          ? (dp[(i + 1) * cols + (j + 1)]! + 1)
+          : Math.max(dp[(i + 1) * cols + j]!, dp[i * cols + (j + 1)]!);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < dMidLen && j < aMidLen) {
+      if (dToks[pre + i]!.tok === aToks[pre + j]!.tok) {
+        dKept[pre + i] = 1;
+        aKept[pre + j] = 1;
+        i++;
+        j++;
+      } else if (dp[(i + 1) * cols + j]! >= dp[i * cols + (j + 1)]!) {
+        i++;
+      } else {
+        j++;
+      }
+    }
+  }
+  const delRes = buildChangedTokenSpans(dToks, dKept, '#ef44444d');
+  const addRes = buildChangedTokenSpans(aToks, aKept, '#22c55e4d');
+  const sharedDel = delText.length - delRes.changedChars;
+  const sharedAdd = addText.length - addRes.changedChars;
+  const minLine = Math.min(delText.length, addText.length);
+  if (Math.min(sharedDel, sharedAdd) < minLine * 0.22 && pre + suf < 2) return null;
+  return { delSpans: delRes.spans, addSpans: addRes.spans };
+}
+
+function annotateHunkWordDiffs(lines: DiffLine[]): void {
+  let i = 0;
+  while (i < lines.length) {
+    if (lines[i]!.kind !== 'del') { i++; continue; }
+    const delStart = i;
+    while (i < lines.length && lines[i]!.kind === 'del') i++;
+    const delEnd = i;
+    const addStart = i;
+    while (i < lines.length && lines[i]!.kind === 'add') i++;
+    const addEnd = i;
+    const pairs = Math.min(delEnd - delStart, addEnd - addStart);
+    for (let p = 0; p < pairs; p++) {
+      const dIdx = delStart + p;
+      const aIdx = addStart + p;
+      const dLine = lines[dIdx]!;
+      const aLine = lines[aIdx]!;
+      const pair = computeWordDiffPair(dLine.text, aLine.text);
+      if (!pair) continue;
+      if (pair.delSpans.length > 0) lines[dIdx] = { ...dLine, spans: pair.delSpans };
+      if (pair.addSpans.length > 0) lines[aIdx] = { ...aLine, spans: pair.addSpans };
+    }
+  }
+}
+
+/** 将 Diff Hunk 内超过阈值的连续未改动上下文折叠为可一键展开的片段（对标 nsh <DiffView>） */
+export function segmentDiffHunkLines(
+  lines: readonly DiffLine[],
+  hunkKey: string,
+  contextRadius = 3,
+): DiffRenderChunk[] {
+  const out: DiffRenderChunk[] = [];
+  const minFoldRun = contextRadius * 2 + 2;
+  let i = 0;
+  while (i < lines.length) {
+    if (lines[i]!.kind !== 'ctx') {
+      out.push({ kind: 'line', index: i, line: lines[i]! });
+      i++;
+      continue;
+    }
+    const runStart = i;
+    while (i < lines.length && lines[i]!.kind === 'ctx') i++;
+    const runEnd = i;
+    const runLen = runEnd - runStart;
+    if (runLen >= minFoldRun) {
+      for (let k = runStart; k < runStart + contextRadius; k++) {
+        out.push({ kind: 'line', index: k, line: lines[k]! });
+      }
+      const foldStart = runStart + contextRadius;
+      const foldEnd = runEnd - contextRadius;
+      const folded = lines.slice(foldStart, foldEnd);
+      const first = folded[0]!;
+      const last = folded[folded.length - 1]!;
+      out.push({
+        kind: 'fold',
+        id: `${hunkKey}:${foldStart}`,
+        count: folded.length,
+        startOldNo: first.oldNo ?? 0,
+        endOldNo: last.oldNo ?? 0,
+        startNewNo: first.newNo ?? 0,
+        endNewNo: last.newNo ?? 0,
+        lines: folded,
+      });
+      for (let k = foldEnd; k < runEnd; k++) {
+        out.push({ kind: 'line', index: k, line: lines[k]! });
+      }
+    } else {
+      for (let k = runStart; k < runEnd; k++) {
+        out.push({ kind: 'line', index: k, line: lines[k]! });
+      }
+    }
+  }
+  return out;
+}
+
+/** 解析 Unified Git Diff 或 git show 输出，生成带行内词级差异高亮与行号定位的文件变更卡片 */
 export function parseUnifiedDiff(raw: string): ParsedDiffDocument {
   const lines = raw.replace(/\r\n/g, '\n').split('\n');
   const preambleLines: string[] = [];
@@ -459,6 +670,10 @@ export function parseUnifiedDiff(raw: string): ParsedDiffDocument {
     } else if (line.startsWith(' ')) {
       curHunk.lines.push({ kind: 'ctx', oldNo: oldLine++, newNo: newLine++, text: line.slice(1) });
     }
+  }
+
+  for (const f of files) {
+    for (const hk of f.hunks) annotateHunkWordDiffs(hk.lines);
   }
 
   return {

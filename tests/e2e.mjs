@@ -94,7 +94,7 @@ import {
     entryPoints: [join(PROJECT_ROOT, 'src/preview.ts')],
     plugins: [aliasPlugin()],
   });
-  const { detectArtifactKind, parseMarkdownDocument, parseUnifiedDiff } = await import(pathToFileURL(previewModOut).href);
+  const { detectArtifactKind, parseMarkdownDocument, parseUnifiedDiff, segmentDiffHunkLines } = await import(pathToFileURL(previewModOut).href);
   const mdAst = parseMarkdownDocument([
     '---',
     'name: kex-skill',
@@ -113,14 +113,20 @@ import {
     'diff --git a/src/a.ts b/src/a.ts',
     '--- a/src/a.ts',
     '+++ b/src/a.ts',
-    '@@ -10,2 +10,3 @@',
+    '@@ -10,12 +10,13 @@',
     ' const x = 1;',
     '-const y = 2;',
     '+const y = 3;',
     '+const z = 4;',
+    ...Array.from({ length: 10 }, (_, idx) => ` const ctx_${idx} = true;`),
   ].join('\n'));
+  const hLines = diffAst.files[0]?.hunks[0]?.lines ?? [];
+  const delSpan = hLines[1]?.spans?.[0];
+  const addSpan = hLines[2]?.spans?.[0];
+  const chunks = segmentDiffHunkLines(hLines, 'src/a.ts:0', 3);
+  const foldChunk = chunks.find(c => c.kind === 'fold');
   assertGate(
-    '零 WebView 原生混排预览解析器：精准解析 Markdown Frontmatter/标题/代码块/任务清单/表格与 Unified Git Diff 行号',
+    '零 WebView 原生混排预览解析器：精准解析 Markdown、Unified Git Diff 行内词级差异着色 (Word Diff) 与未改动上下文折叠',
     detectArtifactKind('README.md') === 'markdown' &&
       detectArtifactKind('shot.png') === 'image' &&
       detectArtifactKind('fix.patch') === 'diff' &&
@@ -131,8 +137,11 @@ import {
       mdAst.some(b => b.kind === 'code' && b.lang === 'bash') &&
       mdAst.some(b => b.kind === 'table' && b.rows.length === 1) &&
       diffAst.totalAdds === 2 && diffAst.totalDels === 1 &&
-      diffAst.files[0]?.path === 'src/a.ts' && diffAst.files[0]?.hunks[0]?.startNewLine === 10,
-    { mdKinds: mdAst.map(b => b.kind), diffAst },
+      diffAst.files[0]?.path === 'src/a.ts' && diffAst.files[0]?.hunks[0]?.startNewLine === 10 &&
+      hLines[1]?.text.slice(delSpan?.start, delSpan?.end) === '2' &&
+      hLines[2]?.text.slice(addSpan?.start, addSpan?.end) === '3' &&
+      foldChunk?.count === 4,
+    { mdKinds: mdAst.map(b => b.kind), delSpan, addSpan, foldChunk },
   );
 }
 
@@ -407,7 +416,8 @@ await buildHost();
   }
   const uiDiag = await h3.text();
   const v05Ok = livePort > 0 && portsQuiet.includes(String(livePort)) && skillsInstalledOk &&
-    uiDiag.some(s => s.includes('v0.5.0')) &&
+    uiDiag.some(s => s.includes('v0.6.0')) &&
+    uiDiag.some(s => s.includes('95ms 弹簧跟随')) &&
     uiDiag.some(s => s.includes('Comfortable')) &&
     uiDiag.some(s => s.includes(`:${livePort}`));
   await h3.cmd('key Escape');
@@ -417,7 +427,7 @@ await buildHost();
   await h3.quit();
 
   assertGate(
-    'Kex v0.5.0 高频工作流、原生混排预览、实时端口诊断与技能安装（ASan + UBSan）：重命名、防误关、撤销恢复、kex preview/diff、kex ports、Ctrl+B I 诊断抽屉与一键装技能全通过',
+    'Kex v0.6.0 高频工作流、原生混排预览、120Hz 光标弹簧遥测、实时端口诊断与技能安装（ASan + UBSan）全通过',
     skillOut.includes('kex-terminal-orchestration') &&
       renamedOk && survivedFirstClose && warnShown && closedOnSecond && reopenedOk && focusAfterJump && previewOk && v05Ok &&
       dump3.rejects === 0 && h3.err === '',

@@ -9,7 +9,7 @@ import {
   setMotionProfile, setWindowAlwaysOnTop, setWindowMinSize, setWindowTitle, setWindowTitlebar,
   shell, showWindow, toggleWindowFullscreen,
   type AgentBlockKind, type AgentState, type AppIconVariantId, type MotionProfile,
-  type PtyPaneMeta, type PtyServerInfo, type SystemSoundCue, type WindowTitlebarStyle,
+  type PtyCursorShape, type PtyPaneMeta, type PtyServerInfo, type SystemSoundCue, type WindowTitlebarStyle,
 } from '@kuaw/native';
 import { moveItem, useToast } from '@kuaw/ui';
 import { chord, resolveShortcutChord } from './keymap.ts';
@@ -115,6 +115,10 @@ export interface NexPersistedPrefs {
   motionProfile: MotionProfile;
   titlebarStyle: WindowTitlebarStyle;
   paneStyle: PaneStyle;
+  cursorShape: PtyCursorShape;
+  cursorBlink: boolean;
+  cursorGlide: boolean;
+  smoothScroll: boolean;
   appIconId: AppIconVariantId;
   soundEnabled: boolean;
   soundVolume: number;
@@ -174,6 +178,10 @@ const DEFAULT_PREFS: NexPersistedPrefs = {
   motionProfile: 'snappy',
   titlebarStyle: os.platform() === 'macos' ? 'hiddenInset' : 'default',
   paneStyle: 'compact',
+  cursorShape: 'auto',
+  cursorBlink: true,
+  cursorGlide: true,
+  smoothScroll: true,
   appIconId: 'blue-black',
   soundEnabled: true,
   soundVolume: 65,
@@ -241,6 +249,10 @@ export function createNexStore() {
     ...DEFAULT_PREFS,
     ...saved,
     paneStyle: saved.paneStyle === 'comfortable' ? 'comfortable' : 'compact',
+    cursorShape: (saved.cursorShape === 'block' || saved.cursorShape === 'bar' || saved.cursorShape === 'underline') ? saved.cursorShape : 'auto',
+    cursorBlink: typeof saved.cursorBlink === 'boolean' ? saved.cursorBlink : true,
+    cursorGlide: typeof saved.cursorGlide === 'boolean' ? saved.cursorGlide : true,
+    smoothScroll: typeof saved.smoothScroll === 'boolean' ? saved.smoothScroll : true,
     commandNotifySec: typeof saved.commandNotifySec === 'number' ? Math.max(0, Math.min(600, saved.commandNotifySec)) : 10,
     customThemes: Array.isArray(saved.customThemes) ? saved.customThemes : [],
     customShortcuts: (saved.customShortcuts && typeof saved.customShortcuts === 'object' && !Array.isArray(saved.customShortcuts))
@@ -317,6 +329,10 @@ export function createNexStore() {
 
   const activePaneId = computed<number>(() => activeWindow.value?.activePaneId ?? 0);
   const activeSnapshot = computed<PtyPaneMeta | undefined>(() => (activePaneId.value > 0 ? state.panes[activePaneId.value] : undefined));
+  const effectiveCursorGlideMs = computed<number>(() => {
+    if (!state.prefs.cursorGlide || state.prefs.motionProfile === 'off') return 0;
+    return state.prefs.motionProfile === 'natural' ? 140 : 95;
+  });
 
   const totalUnreadAlerts = computed<number>(() => {
     let sum = 0;
@@ -1920,6 +1936,26 @@ export function createNexStore() {
     savePrefs();
   }
 
+  function setCursorShape(shape: PtyCursorShape): void {
+    state.prefs.cursorShape = (shape === 'block' || shape === 'bar' || shape === 'underline') ? shape : 'auto';
+    savePrefs();
+  }
+
+  function setCursorBlink(val: boolean): void {
+    state.prefs.cursorBlink = Boolean(val);
+    savePrefs();
+  }
+
+  function setCursorGlide(val: boolean): void {
+    state.prefs.cursorGlide = Boolean(val);
+    savePrefs();
+  }
+
+  function setSmoothScroll(val: boolean): void {
+    state.prefs.smoothScroll = Boolean(val);
+    savePrefs();
+  }
+
   function toggleWindowMute(windowId = activeWindow.value?.id): void {
     const win = state.sessions.flatMap(s => s.windows).find(w => w.id === windowId);
     if (!win) return;
@@ -2215,12 +2251,17 @@ export function createNexStore() {
     scheduleSaveTopology,
     activePaneId,
     activeSnapshot,
+    effectiveCursorGlideMs,
     totalUnreadAlerts,
     unreadActivityCount,
     shortcutFor,
     setCustomShortcut,
     resetCustomShortcuts,
     setPaneStyle,
+    setCursorShape,
+    setCursorBlink,
+    setCursorGlide,
+    setSmoothScroll,
     toggleWindowMute,
     openLocalPort,
     rescanAllPorts,

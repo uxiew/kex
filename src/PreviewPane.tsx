@@ -10,7 +10,8 @@ import {
 import { Badge, ContextMenu, Empty, SegmentedControl, UiButton, UiIcon, useToast, type UiMenuItem } from '@kuaw/ui';
 import { chord } from './keymap.ts';
 import {
-  detectArtifactKind, highlightSourceBlock, parseMarkdownDocument, parseUnifiedDiff,
+  detectArtifactKind, highlightSourceBlock, parseMarkdownDocument, parseUnifiedDiff, segmentDiffHunkLines,
+  type DiffLine,
 } from './preview.ts';
 import type { NexStore, NexWindow } from './store.ts';
 
@@ -27,6 +28,7 @@ export const PreviewPane = defineComponent({
     const toast = useToast();
     const filterQuery = shallowRef('');
     const fileFilter = shallowRef('');
+    const expandedFolds = shallowRef<Record<string, boolean>>({});
     let watchTimer: ReturnType<typeof setInterval> | undefined;
 
     const meta = computed(() => p.store.state.previews[p.paneId]);
@@ -91,9 +93,54 @@ export const PreviewPane = defineComponent({
       if (watchTimer) clearInterval(watchTimer);
     });
 
-    watch(() => meta.value?.target, () => {
+    watch(() => [meta.value?.target, meta.value?.diffScope], () => {
       fileFilter.value = '';
+      expandedFolds.value = {};
     });
+
+    function toggleFold(id: string) {
+      expandedFolds.value = { ...expandedFolds.value, [id]: !expandedFolds.value[id] };
+    }
+
+    function renderDiffRow(targetDir: string, filePath: string, ln: DiffLine, key: string | number) {
+      const rowBg = ln.kind === 'add'
+        ? 'bg-#22c55e1f'
+        : ln.kind === 'del'
+          ? 'bg-#ef44441f'
+          : '';
+      const sign = ln.kind === 'add' ? '+' : ln.kind === 'del' ? '-' : ' ';
+      const textCol = ln.kind === 'add'
+        ? 'text-success'
+        : ln.kind === 'del'
+          ? 'text-danger'
+          : 'text-text';
+      const jumpLine = ln.newNo ?? ln.oldNo ?? 1;
+      const q = filterQuery.value.trim();
+      const rowSpans = ln.spans || q
+        ? [...(ln.spans ?? []), ...(q && ln.text ? highlightMatches(ln.text, q) : [])]
+        : undefined;
+      return (
+        <View
+          key={key}
+          role="button"
+          hoverClass="bg-select"
+          class={`row items-start px-8 py-1 gap-8 ${rowBg}`}
+          onClick={() => {
+            void p.store.openInConfiguredEditor(joinPath(targetDir, filePath), jumpLine, 1);
+          }}
+        >
+          <Text class="w-36 text-11 mono text-muted">
+            {ln.newNo !== null ? String(ln.newNo) : ln.oldNo !== null ? String(ln.oldNo) : ''}
+          </Text>
+          <Text class={`w-10 text-12 mono bold ${textCol}`}>{sign}</Text>
+          {rowSpans && rowSpans.length > 0 ? (
+            <RichText text={ln.text || ' '} spans={rowSpans} class={`text-12 mono ${textCol} wrap grow`} />
+          ) : (
+            <Text class={`text-12 mono ${textCol} wrap grow`}>{ln.text || ' '}</Text>
+          )}
+        </View>
+      );
+    }
 
     const diffScopeOptions = [
       { label: '工作区变更', value: 'worktree' },
@@ -455,44 +502,64 @@ export const PreviewPane = defineComponent({
                           />
                         </View>
                       </View>
-                      {file.hunks.map((hk, hi) => (
-                        <View key={hi} class="col">
-                          <View class="px-10 py-3 bg-control">
-                            <Text class="text-11 mono text-accent">{hk.header}</Text>
+                      {file.hunks.map((hk, hi) => {
+                        const chunks = filterQuery.value.trim()
+                          ? hk.lines.map((line, index) => ({ kind: 'line' as const, index, line }))
+                          : segmentDiffHunkLines(hk.lines, `${file.path}:${hi}`, 3);
+                        return (
+                          <View key={hi} class="col">
+                            <View class="px-10 py-3 bg-control">
+                              <Text class="text-11 mono text-accent">{hk.header}</Text>
+                            </View>
+                            {chunks.map(chunk => {
+                              if (chunk.kind === 'line') {
+                                return renderDiffRow(m.target, file.path, chunk.line, chunk.index);
+                              }
+                              const isOpen = Boolean(expandedFolds.value[chunk.id]);
+                              if (!isOpen) {
+                                return (
+                                  <View
+                                    key={chunk.id}
+                                    role="button"
+                                    ariaLabel={`展开 ${chunk.count} 行未改动上下文`}
+                                    hoverClass="bg-select"
+                                    class="row items-center gap-8 px-10 py-3 bg-panel border-1 border-line"
+                                    onClick={(e: { stopPropagation: () => void }) => {
+                                      e.stopPropagation();
+                                      toggleFold(chunk.id);
+                                    }}
+                                  >
+                                    <UiIcon name="chevronDown" size={11} class="text-accent" />
+                                    <Text class="text-11 mono text-muted">
+                                      {`展开 ${chunk.count} 行未改动上下文 (L${chunk.startNewNo}–L${chunk.endNewNo})`}
+                                    </Text>
+                                  </View>
+                                );
+                              }
+                              return (
+                                <View key={chunk.id} class="col">
+                                  <View
+                                    role="button"
+                                    ariaLabel={`收起 ${chunk.count} 行未改动上下文`}
+                                    hoverClass="bg-select"
+                                    class="row items-center gap-8 px-10 py-2 bg-panel border-1 border-line"
+                                    onClick={(e: { stopPropagation: () => void }) => {
+                                      e.stopPropagation();
+                                      toggleFold(chunk.id);
+                                    }}
+                                  >
+                                    <UiIcon name="chevronUp" size={11} class="text-muted" />
+                                    <Text class="text-11 mono text-muted">
+                                      {`收起 ${chunk.count} 行未改动上下文`}
+                                    </Text>
+                                  </View>
+                                  {chunk.lines.map((ln, fi) => renderDiffRow(m.target, file.path, ln, `${chunk.id}:${fi}`))}
+                                </View>
+                              );
+                            })}
                           </View>
-                          {hk.lines.map((ln, li) => {
-                            const rowBg = ln.kind === 'add'
-                              ? 'bg-#22c55e1f'
-                              : ln.kind === 'del'
-                                ? 'bg-#ef44441f'
-                                : '';
-                            const sign = ln.kind === 'add' ? '+' : ln.kind === 'del' ? '-' : ' ';
-                            const textCol = ln.kind === 'add'
-                              ? 'text-success'
-                              : ln.kind === 'del'
-                                ? 'text-danger'
-                                : 'text-text';
-                            const jumpLine = ln.newNo ?? ln.oldNo ?? 1;
-                            return (
-                              <View
-                                key={li}
-                                role="button"
-                                hoverClass="bg-select"
-                                class={`row items-start px-8 py-1 gap-8 ${rowBg}`}
-                                onClick={() => {
-                                  void p.store.openInConfiguredEditor(joinPath(m.target, file.path), jumpLine, 1);
-                                }}
-                              >
-                                <Text class="w-36 text-11 mono text-muted">
-                                  {ln.newNo !== null ? String(ln.newNo) : ln.oldNo !== null ? String(ln.oldNo) : ''}
-                                </Text>
-                                <Text class={`w-10 text-12 mono bold ${textCol}`}>{sign}</Text>
-                                <Text class={`text-12 mono ${textCol} wrap grow`}>{ln.text || ' '}</Text>
-                              </View>
-                            );
-                          })}
-                        </View>
-                      ))}
+                        );
+                      })}
                     </View>
                   ))
                 )}

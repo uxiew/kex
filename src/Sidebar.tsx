@@ -1,8 +1,8 @@
 // 左侧会话列表。每行只回答三件事：这是哪个会话、在哪个目录和分支（及活跃监听端口）、有没有事要我处理。
 // 会话里有多个智能体时只显示最急的那个（等我确认 > 出错 > 完成 > 进行中），点一下就过去。
-import { defineComponent } from 'vue';
+import { defineComponent, nextTick, watch } from 'vue';
 import { basename } from '@kuaw/native';
-import { ScrollView, Text, View } from '@kuaw/vue';
+import { ScrollView, Text, useAnimate, View, type NodeHandle } from '@kuaw/vue';
 import { ContextMenu, Sortable, Spinner, Tag, UiIcon, type UiMenuItem } from '@kuaw/ui';
 import { agentPriorityRank, collectSessionPaneIds, stateDotClass, type NexSession, type NexStore } from './store.ts';
 
@@ -30,6 +30,41 @@ export const Sidebar = defineComponent({
     store: { type: Object as () => NexStore, required: true },
   },
   setup(p) {
+    const sessRefs = new Map<string, NodeHandle>();
+    const sessYs = new Map<string, number>();
+    const animSess = useAnimate();
+
+    const bindSessRef = (id: string, el: unknown) => {
+      if (el && typeof (el as NodeHandle).measure === 'function') {
+        const node = el as NodeHandle;
+        sessRefs.set(id, node);
+        void node.measure().then(r => { if (r) sessYs.set(id, r.y); });
+      } else {
+        sessRefs.delete(id);
+      }
+    };
+
+    watch(
+      () => p.store.activeSession.value?.id ?? '',
+      (nowId, oldId) => {
+        if (!nowId || !oldId || nowId === oldId || p.store.state.prefs.motionProfile === 'off' || p.store.state.sessions.length < 2) return;
+        const fromY = sessYs.get(oldId) ?? null;
+        void nextTick(async () => {
+          for (const [id, n] of sessRefs) {
+            void n.measure().then(r => { if (r) sessYs.set(id, r.y); });
+          }
+          const target = sessRefs.get(nowId);
+          const rect = await target?.measure();
+          if (rect) sessYs.set(nowId, rect.y);
+          if (target && rect && fromY !== null && Math.abs(fromY - rect.y) > 2) {
+            const delta = Math.max(-160, Math.min(160, fromY - rect.y));
+            void animSess(target, { from: { y: delta }, to: { y: 0 }, duration: 185, easing: 'spring' });
+          }
+        });
+      },
+      { flush: 'post' },
+    );
+
     const menuFor = (sess: NexSession, info: ReturnType<typeof summarize>): UiMenuItem[] => [
       { id: 'rename', label: '重命名会话…', icon: 'fileCode', shortcut: 'Ctrl+B $', onSelect: () => p.store.openRenameSession(sess.id) },
       { id: 'new-win', label: '新建标签', icon: 'plus', shortcut: p.store.shortcutFor('window.new'), onSelect: () => { void p.store.createWindow({ sessionId: sess.id }); } },
@@ -53,6 +88,7 @@ export const Sidebar = defineComponent({
               return (
                 <ContextMenu items={menuFor(sess, info)}>
                   <View
+                    ref={(el: unknown) => bindSessRef(sess.id, el)}
                     role="button"
                     ariaLabel={`切换会话 ${sess.name}`}
                     class={`col gap-3 px-10 py-8 rounded-6 ${active ? 'bg-control' : ''}`}
