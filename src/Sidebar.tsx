@@ -28,11 +28,12 @@ export const Sidebar = defineComponent({
   },
   setup(p) {
     const menuFor = (sess: NexSession, info: ReturnType<typeof summarize>): UiMenuItem[] => [
+      { id: 'rename', label: '重命名会话…', icon: 'fileCode', shortcut: 'Ctrl+B $', onSelect: () => p.store.openRenameSession(sess.id) },
       { id: 'new-win', label: '新建标签', icon: 'plus', shortcut: chord('Mod+T'), onSelect: () => { void p.store.createWindow({ sessionId: sess.id }); } },
       { id: 'dup', label: '在相同目录新建会话', icon: 'folder', shortcut: chord('Mod+Shift+N'), onSelect: () => { void p.store.createSession({ cwd: info.cwd }); } },
       { id: 'reveal', label: '在文件管理器中显示', icon: 'folderOpen', onSelect: () => { if (info.paneId) void p.store.revealPaneCwd(info.paneId); } },
       { separator: true },
-      { id: 'close', label: '关闭会话', icon: 'trash', danger: true, onSelect: () => { void p.store.closeSession(sess.id); } },
+      { id: 'close', label: '关闭会话', icon: 'trash', danger: true, onSelect: () => { void p.store.requestCloseSession(sess.id, 'ui'); } },
     ];
 
     return () => (

@@ -4,12 +4,12 @@
 
 ## 核心特性
 
-- **三级会话与分屏架构（`Session -> Window -> Block`）**：左侧多会话工作区（显示活跃窗格数、Git 分支与智能体实时状态）、顶部可拖入外部文件夹自动开页的窗口标签栏、主区任意深度递归可拖拽二叉树分屏，重启后布局、目录和正在跑的程序都会回来（[说明](#重启后接着跑)）。
-- **终端本体**：屏幕解析用 Ghostty 的 [libghostty-vt](https://github.com/ghostty-org/ghostty)（MIT），画面由原生代码直接画，刷屏时不经过 JS。直接在窗格里打字，支持中文输入法、`vim` / `htop` / `lazygit` 的鼠标操作、双击选词、按住 ⌘（其他系统是 Ctrl）点链接、历史翻看与查找；改窗口宽度时内容会重新折行。没焦点的分屏自动压暗，点一下就切过去。
+- **三级会话与分屏架构（`Session -> Window -> Block`）**：左侧多会话工作区（显示活跃窗格数、Git 分支与智能体实时状态）、顶部可拖入外部文件夹自动开页的窗口标签栏、主区任意深度递归可拖拽二叉树分屏，支持内联重命名、忙进程防误关与 `Mod+Shift+T` 撤销关闭标签，重启后布局、目录和正在跑的程序都会回来（[说明](#重启后接着跑)）。
+- **终端本体**：屏幕解析用 Ghostty 的 [libghostty-vt](https://github.com/ghostty-org/ghostty)（MIT），画面由原生代码直接画，刷屏时不经过 JS。支持自定义等宽字体族与行高、中文输入法、`vim` / `htop` / `lazygit` 的鼠标操作、双击选词、按住 ⌘（其他系统是 Ctrl）点击网址或 `文件:行:列` / Git diff 路径直达编辑器、剪贴板截图落盘粘贴、多行与括号逃逸安全粘贴审阅、无损多匹配视口高亮查找；改窗口宽度时内容会重新折行。没焦点的分屏自动压暗，点一下就切过去。
 - **编程智能体协议深度对齐**：
-  - **OSC 7501 rev 0.4**：支持 `ESC ] 7501 ; ? ST` 能力握手自动应答、冒号分隔键值、Base64 `title` / `msg` 解码与 `idle / working / done / blocked / error`（含 `kind=permission|question|auth`）状态流转；后台分屏阻塞时自动更新 Dock / 任务栏未读角标、触发注意弹跳并播放对应程序化 PCM 耳标音效。
+  - **OSC 7501 rev 0.4**：支持 `ESC ] 7501 ; ? ST` 能力握手自动应答、冒号分隔键值、Base64 `title` / `msg` 解码与 `idle / working / done / blocked / error`（含 `kind=permission|question|auth`）状态流转；后台分屏阻塞时自动更新 Dock / 任务栏未读角标、触发注意弹跳、播放对应程序化 PCM 耳标音效，并支持 `Mod+Shift+U` 一键跳至待处理窗格。
   - **OSC 133 `A` / OSC 52 / OSC 7577**：64 槽 Shell 提示符虚拟行索引支持 `Mod+ArrowUp` / `Mod+ArrowDown` 一键跳至上/下一处命令输出（新提示符自动清除 `working`/`blocked`，同时保留 `done`/`error` 结果）；焦点窗格门控 `OSC 52` 安全剪贴板；`OSC 7577` 程序上报恢复命令（验签名）与 `$REX_BLOCK` / `$REX_SERVER` / `$REX_BIN_DIR` / `$OSC7577_TOKEN` 自动注入。
-- **`kex`（同构别名 `rex`）本地多智能体编排 CLI**：自动在 `127.0.0.1` 随机端口启动 256-bit CSPRNG Bearer Token（`server.json` `0600`）控制服务，终端内脚本或 AI 智能体可直接编排会话与兄弟分屏。
+- **`kex`（同构别名 `rex`）本地多智能体编排 CLI**：自动在 `127.0.0.1` 随机端口启动 256-bit CSPRNG Bearer Token（`server.json` `0600`）控制服务，终端内脚本或 AI 智能体可直接编排会话与兄弟分屏，支持 `kex skill` 一键输出智能体编排技能说明。
 - **系统原生桌面体验、15 套实时图标与四合一主题工坊**：沉浸式 `hiddenInset` / 无边框标题栏（`<WindowTitlebar>`）、原生顶部应用菜单栏、15 套程序化 SDF PNG 应用图标实时热切、7 种 22.05kHz PCM 合成状态耳标音（带独立音量与试听）、3 档全局动效（`snappy / natural / off`）、`Ctrl+B` 前缀与 `Resize Mode` 实时提示胶囊（`<KeySequenceHud>`），内置 10 套精选配色并支持一键导入 **Ghostty、iTerm2 `.itermcolors`、Nex JSON 与 Windows Terminal JSON** 主题。
 
 ## 单文件跨平台体积（v0.2.0 实测）
@@ -125,12 +125,15 @@ KUAW_UPDATE_PRIVKEY="$(cat ./keys/kuaw-update.key)" node scripts/release.mjs \
 
 | 快捷键 | 功能 |
 | --- | --- |
-| `Mod+T` / `Mod+Shift+N` | 在当前会话新建窗口标签 / 新建独立终端会话 |
+| `Mod+T` / `Mod+Shift+T` | 在当前会话新建窗口标签 / 恢复最近关闭的窗口标签 |
+| `Mod+Shift+N` / `Mod+Shift+U` | 新建独立终端会话 / 一键跳至待处理智能体窗格 |
 | `Mod+D` / `Mod+Shift+D` | 向右垂直分屏 / 向下水平分屏 |
+| `Mod+W` | 关闭当前分屏窗格（前台有程序或智能体运行时防误关提醒） |
 | `Mod+Alt+方向键` | 按几何方位在相邻分屏间移动焦点 |
 | `Mod+Shift+Enter` | 最大化 / 还原当前焦点分屏 |
+| `Ctrl+B ,` / `Ctrl+B $` | 内联重命名当前窗口标签 / 当前会话 |
 | `Ctrl+B W` | 标签搬到单独的窗口 / 放回主窗口 |
 | `Ctrl+B` / `Ctrl+B R` | 唤起 `which-key` 前缀导航 / 进入 `H/J/K/L` 连续调整分屏比例模式 |
 | `Mod+ArrowUp` / `Mod+ArrowDown` | 基于 OSC 133 提示符索引跳至上/下一处历史命令起点 |
 | `Mod+K` / `Mod+Shift+P` | 快速切换会话与窗口 / 打开全局命令面板（上下键实时预览主题与图标） |
-| `Mod+F` / `Mod+,` | 搜索终端历史回滚 / 打开偏好设置与四合一主题工坊 |
+| `Mod+F` / `Mod+,` | 搜索终端历史回滚（无损多匹配高亮） / 打开偏好设置与四合一主题工坊 |

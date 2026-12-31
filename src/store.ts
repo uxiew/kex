@@ -1,27 +1,34 @@
 // Nex 工作台核心响应式状态与 PTY / rex / kex CLI 协调中心（对标 Rex 1.0.2 & Nex 0.4.0）：
 // - 三级拓扑：Session（会话工作区）-> Window（顶部窗口标签）-> Block/Pane（递归二分分屏树 LayoutNode）；
-// - 会话与分屏拓扑持久化恢复：原子落盘并在重启时按开关还原全部会话、窗口标签、分屏比例与工作目录；
-// - 系统原生能力联动：沉浸式标题栏（hiddenInset / frameless）、Dock 未读角标、后台阻塞 Dock 弹跳、7 种合成状态耳标音、15 套动态应用图标；
+// - 会话与分屏拓扑持久化恢复：原子落盘并在重启时按开关还原全部会话、窗口标签、分屏比例与工作目录，支持 Mod+Shift+T 撤销关闭标签；
+// - 多模态剪贴板截图落盘粘贴、libghostty-vt 多行/括号逃逸安全粘贴门禁、语义 文件:行:列 点击直达编辑器、Rex 双击防误关门禁；
 // - 完整响应 meta / alert / clipboard (OSC 52) / bell / exit / cli_spawn / cli_action / cli_close 事件。
 import { computed, reactive, watch } from 'vue';
 import {
   APP_ICON_VARIANTS, basename, clipboard, createStorage, dirname, fs, generateAppIconPngUri,
-  getWindowState, notify, os, playSoundCue, pty, requestUserAttention, setAppBadge, setAppIcon,
+  getWindowState, joinPath, notify, os, playSoundCue, pty, requestUserAttention, setAppBadge, setAppIcon,
   setMotionProfile, setWindowAlwaysOnTop, setWindowMinSize, setWindowTitle, setWindowTitlebar,
   shell, showWindow, toggleWindowFullscreen,
   type AgentBlockKind, type AgentState, type AppIconVariantId, type MotionProfile,
   type PtyPaneMeta, type PtyServerInfo, type SystemSoundCue, type WindowTitlebarStyle,
 } from '@kuaw/vue';
 import { moveItem, useToast } from '@kuaw/ui';
+import { chord } from './keymap.ts';
 import {
   adjustNearestSplitRatio, collectPaneIds, equalizeSplits, findAdjacentPane, hasPaneId,
   hydrateLayoutBlueprint, makeLeaf, removeLeaf, serializeLayoutBlueprint, splitLeafSide,
   swapLeaves, updateSplitRatio,
   type LayoutBlueprint, type LayoutNode, type NavDirection, type SplitDirection, type SplitSide,
 } from './layout.ts';
-import { planResume, toShellLine, type ResumePlan } from './resume.ts';
+import {
+  detectPreferredCliEditor, formatEditorLocationArg, parseTerminalLink,
+  type LinkEditorMode,
+} from './links.ts';
+import { isShellProgram, planResume, toShellLine, type ResumePlan } from './resume.ts';
 import { useKexUpdater } from './update.ts';
 import { applyNexTheme, BUILTIN_THEMES, parseExternalTheme, type NexTheme } from './themes.ts';
+
+export type CloseConfirmPolicy = 'automatic' | 'always' | 'never';
 
 export interface NexWindow {
   id: string;
@@ -57,10 +64,33 @@ export interface AgentActivityItem {
   read: boolean;
 }
 
+export interface RenameTarget {
+  readonly kind: 'session' | 'window';
+  readonly id: string;
+  readonly title: string;
+  readonly value: string;
+}
+
+export interface PasteReviewState {
+  readonly paneId: number;
+  readonly text: string;
+  readonly lines: number;
+  readonly unsafeEscape: boolean;
+}
+
+export interface CloseConfirmState {
+  readonly kind: 'pane' | 'window' | 'session';
+  readonly id: number | string;
+  readonly title: string;
+  readonly description: string;
+}
+
 export interface NexPersistedPrefs {
   themeId: string;
   customThemes: NexTheme[];
+  fontFamily: string;
   fontSize: number;
+  lineHeight: number;
   scrollback: number;
   defaultShell: string;
   sidebarOpen: boolean;
@@ -79,6 +109,10 @@ export interface NexPersistedPrefs {
   /** 除了智能体，重启后还要重新跑起来的程序，逗号隔开 */
   resumeExtra: string;
   osc52Clipboard: boolean;
+  confirmClose: CloseConfirmPolicy;
+  confirmMultilinePaste: boolean;
+  trimPasteWhitespace: boolean;
+  linkEditor: LinkEditorMode;
   activityGroupBy: 'priority' | 'session';
 }
 
@@ -86,6 +120,11 @@ interface PersistedWindowSeed {
   name: string;
   away?: AwayBox;
   tree: LayoutBlueprint;
+}
+
+interface ClosedWindowRecord extends PersistedWindowSeed {
+  sessionId: string;
+  sessionName: string;
 }
 
 interface PersistedSessionSeed {
@@ -102,7 +141,9 @@ interface PersistedTopology {
 const DEFAULT_PREFS: NexPersistedPrefs = {
   themeId: 'nex-dark',
   customThemes: [],
+  fontFamily: '',
   fontSize: 13,
+  lineHeight: 1,
   scrollback: 3000,
   defaultShell: '',
   sidebarOpen: true,
@@ -120,12 +161,17 @@ const DEFAULT_PREFS: NexPersistedPrefs = {
   resumePrograms: true,
   resumeExtra: '',
   osc52Clipboard: true,
+  confirmClose: 'automatic',
+  confirmMultilinePaste: true,
+  trimPasteWhitespace: true,
+  linkEditor: 'auto',
   activityGroupBy: 'priority',
 };
 
 let sessionSeq = 1;
 let windowSeq = 1;
 let activitySeq = 1;
+let clipImgSeq = 1;
 
 function nowTimeLabel(): string {
   const d = new Date();
@@ -172,6 +218,11 @@ export function createNexStore() {
     customThemes: Array.isArray(saved.customThemes) ? saved.customThemes : [],
   };
   const toast = useToast();
+  const closedWindows: ClosedWindowRecord[] = [];
+  const helperPanes = new Set<number>();
+  let armedCloseKey = '';
+  let armedCloseUntil = 0;
+  let lastFindPaneId = 0;
 
   const state = reactive({
     ready: false,
@@ -193,10 +244,14 @@ export function createNexStore() {
     /** 每按一次查找加一，查找栏看到它变了就把键盘拿过来 */
     findAsk: 0,
     keyMode: '' as '' | 'leader' | 'resize',
+    closedWindowsCount: 0,
     // 浮层控制
     commandOpen: false,
     switcherOpen: false,
     settingsOpen: false,
+    renameTarget: null as RenameTarget | null,
+    pasteReview: null as PasteReviewState | null,
+    closeConfirm: null as CloseConfirmState | null,
     findOpen: false,
     findQuery: '',
     findCount: 0,
@@ -253,11 +308,17 @@ export function createNexStore() {
 
   watch([totalUnreadAlerts, unreadActivityCount, () => state.prefs.dockBadgeEnabled], syncDockBadge);
 
+  // 查找栏打开期间切换焦点窗格或窗口标签：自动清理旧窗格高亮并在新焦点窗格同步执行检索
+  watch(activePaneId, (nextId, prevId) => {
+    if (!state.findOpen) return;
+    if (prevId && prevId !== nextId) void pty.find(prevId, '', 0).catch(() => {});
+    if (nextId) void runFind(state.findQuery, 0);
+  });
+
   function triggerCue(cue: SystemSoundCue): void {
     if (!state.prefs.soundEnabled || state.prefs.soundVolume <= 0) return;
     void playSoundCue(cue, Math.min(1, Math.max(0, state.prefs.soundVolume / 100)));
   }
-
 
   function setMotion(profile: MotionProfile): void {
     state.prefs.motionProfile = profile;
@@ -287,6 +348,27 @@ export function createNexStore() {
   // ---------- 三级会话与分屏拓扑持久化 ----------
   let topoTimer: ReturnType<typeof setTimeout> | undefined;
 
+  function snapshotWindowBlueprint(win: NexWindow): LayoutBlueprint {
+    return serializeLayoutBlueprint(win.root, pid => ({
+      cwd: resumes.get(pid)?.cwd || state.panes[pid]?.cwd || os.cwd(),
+      title: state.panes[pid]?.title || win.name,
+      run: resumes.get(pid)?.argv,
+    }));
+  }
+
+  function recordClosedWindow(sess: NexSession, win: NexWindow): void {
+    if (!state.ready) return;
+    closedWindows.push({
+      sessionId: sess.id,
+      sessionName: sess.name,
+      name: win.name,
+      away: win.away,
+      tree: snapshotWindowBlueprint(win),
+    });
+    if (closedWindows.length > 20) closedWindows.shift();
+    state.closedWindowsCount = closedWindows.length;
+  }
+
   function saveTopologyNow(): void {
     if (!state.ready) return;
     if (!state.prefs.restoreSessions) {
@@ -304,11 +386,7 @@ export function createNexStore() {
           windows: sess.windows.map(win => ({
             name: win.name,
             away: win.away,
-            tree: serializeLayoutBlueprint(win.root, pid => ({
-              cwd: resumes.get(pid)?.cwd || state.panes[pid]?.cwd || os.cwd(),
-              title: state.panes[pid]?.title || win.name,
-              run: resumes.get(pid)?.argv,
-            })),
+            tree: snapshotWindowBlueprint(win),
           })),
         };
       }),
@@ -397,10 +475,24 @@ export function createNexStore() {
     selectTheme(customId, true);
   }
 
+  function setFontFamily(family: string): void {
+    const cleaned = family.trim();
+    if (cleaned === state.prefs.fontFamily) return;
+    state.prefs.fontFamily = cleaned;
+    savePrefs();
+  }
+
   function setFontSize(sz: number): void {
     const clamped = Math.min(20, Math.max(11, Math.round(sz)));
     if (clamped === state.prefs.fontSize) return;
     state.prefs.fontSize = clamped;
+    savePrefs();
+  }
+
+  function setLineHeight(lh: number): void {
+    const clamped = Math.min(1.6, Math.max(1, Math.round(lh * 20) / 20));
+    if (clamped === state.prefs.lineHeight) return;
+    state.prefs.lineHeight = clamped;
     savePrefs();
   }
 
@@ -418,6 +510,7 @@ export function createNexStore() {
     return metaRun = pty.list().then(list => {
       let changed = false;
       for (const m of list) {
+        if (helperPanes.has(m.id)) continue;
         changed = trackResume(m) || state.panes[m.id]?.cwd !== m.cwd || changed;
         state.panes[m.id] = m;
       }
@@ -477,19 +570,48 @@ export function createNexStore() {
   }
 
   // ---------- 把标签搬到单独的窗口 ----------
-  /** 单独窗口挂载时登记“把我弄到前面”的办法，见 TabWindow.vue */
   const raisers = new Map<string, () => void>();
 
-  /** 把某个标签所在的系统窗口弄到前面来，不写就是主窗口 */
   function raise(win?: NexWindow): void {
     state.frontId = win?.away ? win.id : '';
     if (win?.away) raisers.get(win.id)?.();
     else void showWindow();
   }
-  /** 用户点了通知、切换面板里的一项：切过去，并且让他看得见 */
+
   function revealPane(paneId: number): void {
     focusPane(paneId);
     raise(findPaneOwner(paneId)?.win);
+  }
+
+  /** 一键跳至最需要人工介入的后台智能体或未读提醒窗格（blocked > attention > error > done > unreadAlerts） */
+  function jumpToUrgentPane(): boolean {
+    let bestId = 0;
+    let bestScore = 0;
+    for (const sess of state.sessions) {
+      for (const win of sess.windows) {
+        for (const pid of collectPaneIds(win.root)) {
+          if (pid === activePaneId.value) continue;
+          const snap = state.panes[pid];
+          if (!snap) continue;
+          const rank = agentPriorityRank(snap.agentState);
+          const score = (rank >= 2 ? rank * 100 : 0) + Math.min(99, snap.unreadAlerts);
+          if (score > bestScore) {
+            bestScore = score;
+            bestId = pid;
+          }
+        }
+      }
+    }
+    if (!bestId) {
+      const unreadAct = state.activities.find(a => !a.read && findPaneOwner(a.paneId));
+      if (unreadAct) bestId = unreadAct.paneId;
+    }
+    if (!bestId) {
+      toast.info('当前没有待处理的后台智能体或未读通知');
+      return false;
+    }
+    revealPane(bestId);
+    return true;
   }
 
   /** 在这些目录里各开一个标签，见 open.ts */
@@ -504,16 +626,17 @@ export function createNexStore() {
     win.away = { width: 860, height: 560 };
     saveTopologyNow();
   }
-  /** 放回主窗口。里面的程序一直在跑，关掉窗口也走这里，不会结束它们 */
+
   function bringBack(windowId = activeWindow.value?.id): void {
     const sess = state.sessions.find(s => s.windows.some(w => w.id === windowId)), win = sess?.windows.find(w => w.id === windowId);
     if (!sess || !win?.away) return;
     win.away = undefined;
     if (state.frontId === win.id) state.frontId = '';
     if (state.findIn === win.id) closeFind();
-    sess.windows = [...sess.windows.filter(w => w !== win), win]; // 排到最后，和新开的标签一样
+    sess.windows = [...sess.windows.filter(w => w !== win), win];
     saveTopologyNow();
   }
+
   function toggleAway(windowId = activeWindow.value?.id): void {
     if (awayTabs.value.some(w => w.id === windowId)) bringBack(windowId);
     else moveAway(windowId);
@@ -533,15 +656,15 @@ export function createNexStore() {
     else scheduleSaveTopology();
   }
 
-  /** 拖着换顺序。当前会话、当前标签记的是编号，不是第几个，所以挪了也不会切走 */
   function moveSession(from: number, to: number): void {
     state.sessions = moveItem(state.sessions, from, to);
     scheduleSaveTopology();
   }
+
   function moveWindow(sessionId: string, from: number, to: number): void {
     const sess = state.sessions.find(s => s.id === sessionId);
     if (!sess) return;
-    sess.windows = [...moveItem(sess.windows.filter(w => !w.away), from, to), ...sess.windows.filter(w => w.away)]; // from、to 数的是标签栏上看得见的
+    sess.windows = [...moveItem(sess.windows.filter(w => !w.away), from, to), ...sess.windows.filter(w => w.away)];
     scheduleSaveTopology();
   }
 
@@ -560,10 +683,33 @@ export function createNexStore() {
       const win = sess.windows.find(w => w.id === windowId);
       if (win) {
         win.name = cleaned;
+        for (const pid of collectPaneIds(win.root)) {
+          void pty.setMeta(pid, { windowId: win.id, title: cleaned }).catch(() => {});
+        }
         scheduleSaveTopology();
         return;
       }
     }
+  }
+
+  function openRenameSession(sessionId = activeSession.value?.id): void {
+    const sess = state.sessions.find(s => s.id === sessionId);
+    if (!sess) return;
+    state.renameTarget = { kind: 'session', id: sess.id, title: '重命名终端会话', value: sess.name };
+  }
+
+  function openRenameWindow(windowId = activeWindow.value?.id): void {
+    const win = state.sessions.flatMap(s => s.windows).find(w => w.id === windowId);
+    if (!win) return;
+    state.renameTarget = { kind: 'window', id: win.id, title: '重命名窗口标签', value: win.name };
+  }
+
+  function submitRename(nextName: string): void {
+    const target = state.renameTarget;
+    state.renameTarget = null;
+    if (!target) return;
+    if (target.kind === 'session') renameSession(target.id, nextName);
+    else renameWindow(target.id, nextName);
   }
 
   async function createSession(opts?: { name?: string; cwd?: string; cmd?: string }): Promise<NexSession | null> {
@@ -641,7 +787,7 @@ export function createNexStore() {
       if (opts?.focus !== false) {
         state.activeSessionId = sess.id;
         sess.activeWindowId = wid;
-        if (state.frontId) raise(); // 在单独窗口里按的新建：标签开在主窗口，把它叫到前面
+        if (state.frontId) raise();
       }
       await refreshPanes();
       saveTopologyNow();
@@ -650,6 +796,67 @@ export function createNexStore() {
       toast.error('新建窗口标签失败', (e as Error).message);
       return null;
     }
+  }
+
+  async function reopenClosedWindow(): Promise<NexWindow | null> {
+    const rec = closedWindows.pop();
+    state.closedWindowsCount = closedWindows.length;
+    if (!rec) {
+      toast.info('没有可恢复的已关闭标签');
+      return null;
+    }
+    let sess = state.sessions.find(s => s.id === rec.sessionId)
+      ?? state.sessions.find(s => s.name === rec.sessionName)
+      ?? activeSession.value;
+    if (!sess) {
+      const sid = `sess-${sessionSeq++}`;
+      sess = {
+        id: sid,
+        name: rec.sessionName || 'workspace',
+        windows: [],
+        activeWindowId: '',
+        createdAt: Date.now(),
+      };
+      state.sessions.push(sess);
+    }
+    const wid = `win-${windowSeq++}`;
+    let firstPaneId = 0;
+    const root = await hydrateLayoutBlueprint(rec.tree, async leaf => {
+      const dirOk = !!leaf.cwd && !!fs.stat(leaf.cwd)?.isDirectory;
+      const run = dirOk && state.prefs.resumePrograms && Array.isArray(leaf.run)
+        ? toShellLine(leaf.run, state.prefs.defaultShell || os.env('SHELL') || '')
+        : null;
+      const meta = await pty.spawn({
+        cols: 100,
+        rows: 30,
+        scrollback: state.prefs.scrollback,
+        cwd: dirOk ? leaf.cwd : os.cwd(),
+        shell: state.prefs.defaultShell || undefined,
+        typeAtPrompt: run ?? undefined,
+        sessionId: sess!.id,
+        windowId: wid,
+        title: leaf.title,
+      });
+      if (!firstPaneId) firstPaneId = meta.id;
+      return meta.id;
+    });
+    if (!firstPaneId) return null;
+    const win: NexWindow = {
+      id: wid,
+      name: rec.name || `窗口 ${sess.windows.length + 1}`,
+      root,
+      activePaneId: firstPaneId,
+      zoomedPaneId: null,
+      away: rec.away,
+      createdAt: Date.now(),
+    };
+    sess.windows.push(win);
+    state.activeSessionId = sess.id;
+    sess.activeWindowId = wid;
+    await refreshPanes();
+    saveTopologyNow();
+    toast.info(`已恢复标签「${win.name}」`);
+    return win;
   }
 
   async function splitActivePane(
@@ -682,10 +889,8 @@ export function createNexStore() {
         title: opts?.title,
       });
       const shouldFocus = opts?.focus !== false;
-      // 对齐 Rex Zoomed Split 规则：focus=true 时自动解除当前分屏缩放并切入新窗格，focus=false 时保持原缩放不打断
       if (shouldFocus) win.zoomedPaneId = null;
       win.root = splitLeafSide(win.root, win.activePaneId, meta.id, side);
-      const oldActive = win.activePaneId;
       if (shouldFocus) win.activePaneId = meta.id;
       await refreshPanes();
       saveTopologyNow();
@@ -699,7 +904,7 @@ export function createNexStore() {
   function detachPaneFromTree(paneId: number): void {
     const owner = findPaneOwner(paneId);
     delete state.panes[paneId];
-    forgetResume(paneId); // 用户自己关掉的，不再带回来
+    forgetResume(paneId);
     if (!owner) return;
     const { sess, win } = owner;
     const nextRoot = removeLeaf(win.root, paneId);
@@ -735,8 +940,36 @@ export function createNexStore() {
     saveTopologyNow();
   }
 
+  // ---------- Rex 1.0.2 风格忙进程防误关门禁 (automatic | always | never) ----------
+  function busyReasonOf(paneId: number): string {
+    const snap = state.panes[paneId];
+    if (!snap || !snap.alive) return '';
+    if (snap.agentState === 'working' || snap.agentState === 'blocked' || snap.agentState === 'attention') {
+      return `${snap.agentName || '智能体'} (${snap.agentState})`;
+    }
+    const fgExe = snap.foreground?.argv?.[0] ?? '';
+    if (fgExe && !isShellProgram(fgExe)) {
+      return basename(fgExe);
+    }
+    return '';
+  }
+
+  function closeGuardReason(paneIds: readonly number[]): string {
+    const policy = state.prefs.confirmClose;
+    if (policy === 'never') return '';
+    for (const pid of paneIds) {
+      const r = busyReasonOf(pid);
+      if (r) return r;
+    }
+    return policy === 'always' ? '活跃终端会话' : '';
+  }
+
   async function closePane(paneId: number): Promise<void> {
     if (!paneId) return;
+    const owner = findPaneOwner(paneId);
+    if (owner && !removeLeaf(owner.win.root, paneId)) {
+      recordClosedWindow(owner.sess, owner.win);
+    }
     await pty.close(paneId).catch(() => {});
     detachPaneFromTree(paneId);
     if (state.sessions.length === 0) {
@@ -748,6 +981,7 @@ export function createNexStore() {
     const sess = state.sessions.find(s => s.windows.some(w => w.id === windowId));
     const win = sess?.windows.find(w => w.id === windowId);
     if (!sess || !win) return;
+    recordClosedWindow(sess, win);
     const ids = collectPaneIds(win.root);
     await Promise.all(ids.map(id => pty.close(id).catch(() => {})));
     for (const id of ids) detachPaneFromTree(id);
@@ -759,6 +993,7 @@ export function createNexStore() {
   async function closeSession(sessionId: string): Promise<void> {
     const sess = state.sessions.find(s => s.id === sessionId);
     if (!sess) return;
+    for (const win of sess.windows) recordClosedWindow(sess, win);
     const ids = collectSessionPaneIds(sess);
     await Promise.all(ids.map(id => pty.close(id).catch(() => {})));
     for (const id of ids) {
@@ -774,6 +1009,92 @@ export function createNexStore() {
       focusSession(next.id);
     }
     saveTopologyNow();
+  }
+
+  async function requestClosePane(paneId: number, source: 'key' | 'ui' = 'ui'): Promise<void> {
+    if (!paneId) return;
+    if (state.prefs.confirmClose !== 'never') await refreshPanes();
+    const reason = closeGuardReason([paneId]);
+    if (!reason) {
+      armedCloseKey = '';
+      await closePane(paneId);
+      return;
+    }
+    if (source === 'key') {
+      const keyTag = `pane:${paneId}`;
+      const now = Date.now();
+      if (armedCloseKey === keyTag && now < armedCloseUntil) {
+        armedCloseKey = '';
+        await closePane(paneId);
+        return;
+      }
+      armedCloseKey = keyTag;
+      armedCloseUntil = now + 2500;
+      toast.warning(`「${reason}」仍在运行`, `2.5 秒内再按一次 ${chord('Mod+W')} 确认关闭`);
+      return;
+    }
+    state.closeConfirm = {
+      kind: 'pane',
+      id: paneId,
+      title: '确认关闭正在运行的窗格？',
+      description: `当前窗格中的「${reason}」尚未退出，关闭将直接终止该进程。`,
+    };
+  }
+
+  async function requestCloseWindow(windowId: string, source: 'key' | 'ui' = 'ui'): Promise<void> {
+    const win = state.sessions.flatMap(s => s.windows).find(w => w.id === windowId);
+    if (!win) return;
+    if (state.prefs.confirmClose !== 'never') await refreshPanes();
+    const reason = closeGuardReason(collectPaneIds(win.root));
+    if (!reason) {
+      await closeWindow(windowId);
+      return;
+    }
+    if (source === 'key') {
+      const keyTag = `win:${windowId}`;
+      const now = Date.now();
+      if (armedCloseKey === keyTag && now < armedCloseUntil) {
+        armedCloseKey = '';
+        await closeWindow(windowId);
+        return;
+      }
+      armedCloseKey = keyTag;
+      armedCloseUntil = now + 2500;
+      toast.warning(`标签「${win.name}」中有「${reason}」在运行`, '2.5 秒内再按一次确认关闭');
+      return;
+    }
+    state.closeConfirm = {
+      kind: 'window',
+      id: windowId,
+      title: `确认关闭标签「${win.name}」？`,
+      description: `该标签内「${reason}」仍在运行，关闭后可通过 ${chord('Mod+Shift+T')} 恢复布局。`,
+    };
+  }
+
+  async function requestCloseSession(sessionId: string, _source: 'key' | 'ui' = 'ui'): Promise<void> {
+    const sess = state.sessions.find(s => s.id === sessionId);
+    if (!sess) return;
+    if (state.prefs.confirmClose !== 'never') await refreshPanes();
+    const reason = closeGuardReason(collectSessionPaneIds(sess));
+    if (!reason) {
+      await closeSession(sessionId);
+      return;
+    }
+    state.closeConfirm = {
+      kind: 'session',
+      id: sessionId,
+      title: `确认关闭会话「${sess.name}」？`,
+      description: `该会话内「${reason}」仍在运行，关闭将终止其中所有终端窗格。`,
+    };
+  }
+
+  async function confirmPendingClose(): Promise<void> {
+    const pending = state.closeConfirm;
+    state.closeConfirm = null;
+    if (!pending) return;
+    if (pending.kind === 'pane') await closePane(Number(pending.id));
+    else if (pending.kind === 'window') await closeWindow(String(pending.id));
+    else await closeSession(String(pending.id));
   }
 
   function toggleZoom(paneId?: number, mode: 'toggle' | 'on' | 'off' = 'toggle'): void {
@@ -814,9 +1135,120 @@ export function createNexStore() {
     scheduleSaveTopology();
   }
 
-  /** 在当前终端里往前 / 往后跳一条命令 */
   function jumpToPrompt(dir: -1 | 1): void {
     if (activePaneId.value) void pty.scroll(activePaneId.value, 'prompt', dir);
+  }
+
+  // ---------- 多模态剪贴板截图落盘粘贴、安全多行粘贴审阅与语义链接打开 ----------
+  function sweepClipboardCache(): void {
+    try {
+      const dir = joinPath(fs.dataDir('kex'), 'clipboard');
+      const entries = fs.listDir(dir);
+      if (!entries) return;
+      const cutoff = Date.now() - 86_400_000;
+      for (const e of entries) {
+        if (e.isFile && e.name.startsWith('clip-') && e.mtimeMs > 0 && e.mtimeMs < cutoff) {
+          fs.remove(e.path);
+        }
+      }
+    } catch {}
+  }
+
+  async function handleTerminalPaste(paneId: number, rawText: string): Promise<boolean> {
+    if (!paneId) return true;
+    if (!rawText) {
+      const png = await pty.readClipboardImage().catch(() => null);
+      if (png && png.byteLength > 0) {
+        const dir = joinPath(fs.dataDir('kex'), 'clipboard');
+        const file = joinPath(dir, `clip-${Date.now()}-${clipImgSeq++}.png`);
+        if (fs.writeAtomic(file, png)) {
+          await pty.write(paneId, `${shellQuotePath(file)} `, { paste: true });
+          toast.info('已将剪贴板截图落盘并粘贴路径', basename(file));
+        } else {
+          toast.error('保存剪贴板截图失败');
+        }
+      }
+      return true;
+    }
+
+    let text = rawText;
+    const hasNewline = /[\r\n]/.test(text);
+    if (state.prefs.trimPasteWhitespace && !hasNewline) {
+      text = text.trim();
+    }
+    if (!text) return true;
+
+    const unsafeEscape = text.includes('\x1b[201~') || text.includes('\x9b201~');
+    const safe = unsafeEscape ? false : await pty.isPasteSafe(text).catch(() => !hasNewline);
+    if (unsafeEscape || (!safe && state.prefs.confirmMultilinePaste)) {
+      state.pasteReview = {
+        paneId,
+        text,
+        lines: text.split(/\r\n|\r|\n/).length,
+        unsafeEscape,
+      };
+      return true;
+    }
+
+    await pty.write(paneId, text, { paste: true });
+    return true;
+  }
+
+  async function confirmPasteReview(editedText: string): Promise<void> {
+    const rev = state.pasteReview;
+    state.pasteReview = null;
+    if (!rev || !editedText) return;
+    const clean = rev.unsafeEscape ? editedText.replace(/[\x1b\x9b]/g, '') : editedText;
+    if (clean) await pty.write(rev.paneId, clean, { paste: true });
+  }
+
+  async function spawnSilentHelper(cmd: string, cwd: string): Promise<boolean> {
+    try {
+      const m = await pty.spawn({ cols: 80, rows: 10, scrollback: 64, cwd, cmd });
+      helperPanes.add(m.id);
+      setTimeout(() => {
+        if (helperPanes.delete(m.id)) void pty.close(m.id).catch(() => {});
+      }, 4000);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function openTerminalLink(rawUrl: string, info?: { readonly paneId: number; readonly cwd: string }): Promise<void> {
+    const cwd = info?.cwd || (info?.paneId ? state.panes[info.paneId]?.cwd : '') || activeSnapshot.value?.cwd || os.cwd();
+    const parsed = parseTerminalLink(rawUrl, cwd);
+    if (!parsed) return;
+    if (parsed.kind === 'external') {
+      await shell.openExternal(parsed.url);
+      return;
+    }
+    if (parsed.isDirectory) {
+      await shell.revealItem(parsed.path);
+      return;
+    }
+    const editor = detectPreferredCliEditor(state.prefs.linkEditor);
+    if (editor === 'system') {
+      await shell.openPath(parsed.path);
+      return;
+    }
+    if (editor === 'split') {
+      const lineFlag = parsed.line > 0 ? `+${parsed.line} ` : '';
+      const qPath = shellQuotePath(parsed.path);
+      const cmd = os.platform() === 'windows'
+        ? `notepad ${qPath}`
+        : `\${VISUAL:-\${EDITOR:-vi}} ${lineFlag}${qPath}`;
+      await splitActivePane('right', {
+        cwd: dirname(parsed.path),
+        title: basename(parsed.path),
+        cmd,
+      });
+      return;
+    }
+    const loc = shellQuotePath(formatEditorLocationArg(parsed.path, parsed.line, parsed.col));
+    const cliCmd = editor === 'zed' ? `zed ${loc}` : `${editor} -g ${loc}`;
+    const ok = await spawnSilentHelper(cliCmd, dirname(parsed.path));
+    if (!ok) await shell.openPath(parsed.path);
   }
 
   // ---------- 外部文件与文件夹拖放 ----------
@@ -842,17 +1274,29 @@ export function createNexStore() {
     state.findIn = windowId;
     state.findOpen = true;
     state.findAsk++;
+    if (activePaneId.value && state.findQuery.trim()) {
+      void runFind(state.findQuery, 0);
+    }
   }
+
   function closeFind(): void {
     state.findOpen = false;
-    void runFind(''); // 顺带取消高亮
+    if (lastFindPaneId && lastFindPaneId !== activePaneId.value) {
+      void pty.find(lastFindPaneId, '', 0).catch(() => {});
+    }
+    void runFind('');
   }
 
   /** 查找并跳过去。step：0 = 刚改了关键词，1 = 更早的一处，-1 = 更新的一处；空关键词结束查找 */
   async function runFind(query: string, step: -1 | 0 | 1 = 0): Promise<void> {
     state.findQuery = query;
-    if (!activePaneId.value) return;
-    const r = await pty.find(activePaneId.value, query.trim(), step).catch(() => ({ count: 0, index: 0 }));
+    const targetId = activePaneId.value;
+    if (!targetId) return;
+    if (lastFindPaneId && lastFindPaneId !== targetId) {
+      void pty.find(lastFindPaneId, '', 0).catch(() => {});
+    }
+    lastFindPaneId = targetId;
+    const r = await pty.find(targetId, query.trim(), step).catch(() => ({ count: 0, index: 0 }));
     state.findCount = r.count;
     state.findIndex = r.index;
   }
@@ -996,8 +1440,7 @@ export function createNexStore() {
       return;
     }
     if (action === 'open' && target) {
-      if (shell.isSafeExternalUrl(target)) void shell.openExternal(target);
-      else void shell.openPath(target);
+      void openTerminalLink(target, { paneId: paneId || activePaneId.value, cwd: state.panes[paneId]?.cwd ?? '' });
     }
   }
 
@@ -1014,8 +1457,9 @@ export function createNexStore() {
         let firstPaneId = 0;
         const root = await hydrateLayoutBlueprint(wSeed.tree, async leaf => {
           const dirOk = !!leaf.cwd && !!fs.stat(leaf.cwd)?.isDirectory;
-          // 目录没了就只开 shell：在别的目录里跑，对话找不到，相对路径的参数也全错
-          const run = dirOk && state.prefs.resumePrograms && Array.isArray(leaf.run) ? toShellLine(leaf.run, state.prefs.defaultShell || os.env('SHELL') || '') : null;
+          const run = dirOk && state.prefs.resumePrograms && Array.isArray(leaf.run)
+            ? toShellLine(leaf.run, state.prefs.defaultShell || os.env('SHELL') || '')
+            : null;
           const meta = await pty.spawn({
             cols: 100,
             rows: 30,
@@ -1077,6 +1521,7 @@ export function createNexStore() {
     if (state.prefs.alwaysOnTop) {
       void setWindowAlwaysOnTop(true);
     }
+    sweepClipboardCache();
     try {
       const srv: PtyServerInfo = await pty.ensureServer();
       state.serverPort = srv.port;
@@ -1084,13 +1529,14 @@ export function createNexStore() {
       state.cliBin = srv.cliBin;
 
       stops.push(
-        pty.on('meta', () => {
+        pty.on('meta', ({ paneId }) => {
+          if (helperPanes.has(paneId)) return;
           void refreshPanes();
-          // 安静下来后再核对一次：Claude Code 启动、/clear 之后，会话文件要比标题晚一秒左右才更新
           clearTimeout(settleTimer);
           settleTimer = setTimeout(() => void refreshPanes(), 1500);
         }),
         pty.on('alert', ({ paneId, message }) => {
+          if (helperPanes.has(paneId)) return;
           void refreshPanes().then(() => {
             const snap = state.panes[paneId];
             const owner = findPaneOwner(paneId);
@@ -1124,14 +1570,18 @@ export function createNexStore() {
           });
         }),
         pty.on('clipboard', ({ paneId, text }) => {
-          // 安全门禁：仅当开启 OSC 52 且来源为当前焦点窗格时允许写入宿主机剪贴板
           if (!state.prefs.osc52Clipboard || paneId !== activePaneId.value || !text) return;
           void clipboard.writeText(text);
         }),
-        pty.on('bell', () => {
+        pty.on('bell', ({ paneId }) => {
+          if (helperPanes.has(paneId)) return;
           if (state.prefs.bellSound) triggerCue('tap');
         }),
         pty.on('exit', ({ paneId }) => {
+          if (helperPanes.delete(paneId)) {
+            void pty.close(paneId).catch(() => {});
+            return;
+          }
           void refreshPanes();
         }),
         pty.on('cli_spawn', ({ paneId, parentPaneId, split, sessionId, title, focus }) => {
@@ -1231,6 +1681,8 @@ export function createNexStore() {
   function dispose(): void {
     clearTimeout(settleTimer);
     for (const t of leaving.values()) clearTimeout(t);
+    for (const pid of helperPanes) void pty.close(pid).catch(() => {});
+    helperPanes.clear();
     if (topoTimer) {
       clearTimeout(topoTimer);
       saveTopologyNow();
@@ -1250,6 +1702,7 @@ export function createNexStore() {
     tabTitle,
     raise,
     revealPane,
+    jumpToUrgentPane,
     moveAway,
     bringBack,
     toggleAway,
@@ -1277,7 +1730,9 @@ export function createNexStore() {
     restoreCommittedTheme,
     importThemeText,
     updateAnsiColor,
+    setFontFamily,
     setFontSize,
+    setLineHeight,
     toggleAlwaysOnTop,
     findPaneOwner,
     focusPane,
@@ -1288,18 +1743,30 @@ export function createNexStore() {
     moveWindow,
     renameSession,
     renameWindow,
+    openRenameSession,
+    openRenameWindow,
+    submitRename,
     createSession,
     createWindow,
+    reopenClosedWindow,
     splitActivePane,
+    busyReasonOf,
     closePane,
     closeWindow,
     closeSession,
+    requestClosePane,
+    requestCloseWindow,
+    requestCloseSession,
+    confirmPendingClose,
     toggleZoom,
     navigateAdjacent,
     nudgeActiveSplit,
     equalizeActiveSplits,
     onSplitResize,
     jumpToPrompt,
+    handleTerminalPaste,
+    confirmPasteReview,
+    openTerminalLink,
     dropFilesToPane,
     dropPathsToWindowBar,
     runFind,

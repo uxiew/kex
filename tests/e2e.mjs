@@ -1,7 +1,8 @@
 // Kex 独立端到端验收测试套件：
-// 1. 四合一外部终端主题解析器（Ghostty / iTerm2 .itermcolors / Nex JSON / Windows Terminal JSON）；
+// 1. 四合一外部终端主题解析器 + 语义文件/堆栈链接与 Git diff 寻根解析器；
 // 2. 三级拓扑（Session -> Window Tab -> Block Pane）+ 外部 bin/kex & bin/rex CLI 实时分屏编排、Zoomed Split 规则、
-//    后台 OSC 7501 blocked 状态联动 Dock 角标/音效，以及跨进程重启完整会话与分屏拓扑持久化恢复（ASan + UBSan）；
+//    后台 OSC 7501 blocked 状态联动 Dock 角标/音效、内联重命名、忙进程防误关、Mod+Shift+T 撤销关闭标签，
+//    以及跨进程重启完整会话与分屏拓扑持久化恢复（ASan + UBSan）；
 // 3. 单文件原生可执行程序构建与依赖审计（macOS < 2.35 MB，其中终端引擎 libghostty-vt 约 0.8 MB、0 非系统动态库、0 本机路径泄漏）。
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -12,7 +13,7 @@ import {
 } from './lib.mjs';
 
 // ============================================================================
-// 1. 四合一外部终端配色无损解析器验证
+// 1. 四合一外部终端配色无损解析器与语义文件/堆栈链接解析器验证
 // ============================================================================
 {
   const themeModOut = join(workDir, 'themes-lib.mjs');
@@ -28,6 +29,8 @@ import {
     readFile: () => null,
     writeFile: () => false,
     fileExists: () => false,
+    existsFile: () => false,
+    statFile: () => '',
     mkdir: () => false,
     removeFile: () => false,
     dataDir: () => '',
@@ -52,6 +55,35 @@ import {
       tNexJson.name === 'Nex Super' && tNexJson.accent === '#2f81f7' &&
       tWtJson.ansi[1] === '#e06c75' && tWtJson.ansi[4] === '#61afef',
     { tGhostty, tIterm, tNexJson, tWtJson },
+  );
+
+  const linksModOut = join(workDir, 'links-lib.mjs');
+  await (await esbuild()).build({
+    ...baseOptions(false),
+    outfile: linksModOut,
+    absWorkingDir: tc.kuawRoot,
+    entryPoints: [join(PROJECT_ROOT, 'src/links.ts')],
+    plugins: [aliasPlugin()],
+  });
+  globalThis.kuaw.existsFile = p => existsSync(p);
+  globalThis.kuaw.statFile = p => {
+    if (!existsSync(p)) return '';
+    const isDir = p === PROJECT_ROOT || p === join(PROJECT_ROOT, 'src') || p === join(PROJECT_ROOT, 'tests');
+    return `${isDir ? 'd' : 'f'}\t128\t1700000000000`;
+  };
+  globalThis.kuaw.osInfo = () => `${PROJECT_ROOT}\n/tmp\n${PROJECT_ROOT}\nen-US\nlocalhost\n1`;
+  const { parseTerminalLink, getKexSkillMarkdown } = await import(pathToFileURL(linksModOut).href);
+  const lkColon = parseTerminalLink('src/store.ts:42:7', PROJECT_ROOT);
+  const lkParen = parseTerminalLink('src/App.vue(88,3)', PROJECT_ROOT);
+  const lkDiff = parseTerminalLink('a/src/open.ts:9', join(PROJECT_ROOT, 'tests'));
+  const lkUnc = parseTerminalLink('//evil.internal/share/secret.ts:1', PROJECT_ROOT);
+  assertGate(
+    '语义文件与堆栈路径解析器：支持 path:line:col、path(line,col)、Git diff a/b/ 子目录向上寻根，并严格拦截 UNC 网络路径',
+    lkColon?.kind === 'file' && lkColon.path === join(PROJECT_ROOT, 'src/store.ts') && lkColon.line === 42 && lkColon.col === 7 &&
+      lkParen?.kind === 'file' && lkParen.path === join(PROJECT_ROOT, 'src/App.vue') && lkParen.line === 88 && lkParen.col === 3 &&
+      lkDiff?.kind === 'file' && lkDiff.path === join(PROJECT_ROOT, 'src/open.ts') && lkDiff.line === 9 &&
+      lkUnc === null && getKexSkillMarkdown().includes('kex-terminal-orchestration'),
+    { lkColon, lkParen, lkDiff, lkUnc },
   );
 }
 
@@ -90,13 +122,12 @@ await buildHost();
   const wNew = runCli(rexBin, ['window', 'new', '--name', 'logs']);
   const logsPane1 = Number((wNew.stdout || '').trim());
   await h1.cmd('wait 120');
-  const tab = ((await h1.cmd('axtree')).items ?? []).find(x => x.label === '标签 logs') ?? {}; // 只看文字在不在不够：标签曾经在树里、但高度是 0，屏幕上什么都没有
+  const tab = ((await h1.cmd('axtree')).items ?? []).find(x => x.label === '标签 logs') ?? {};
 
   const spRight = runCli(kexBin, ['split', 'right', '--pane', String(logsPane1), '--label', 'worker']);
   const logsPane2 = Number((spRight.stdout || '').trim());
   await h1.cmd('wait 120');
 
-  // 分屏后左边那个没焦点、被压暗，点一下要能切过去：曾经在它上面叠了一层半透明的框，点击全被拦住
   const pane = async id => ((await h1.cmd('axtree')).items ?? []).find(x => x.label === `终端 ${id}`) ?? {};
   const left = await pane(logsPane1);
   await h1.cmd(`multiclick 1 ${left.x + left.w / 2} ${left.y + left.h / 2}`);
@@ -115,7 +146,7 @@ await buildHost();
 
   runCli(rexBin, ['agent', '--pane', String(logsPane2), '--name', 'claude', '--state', 'blocked', '--kind', 'permission', '--msg', 'Approve deploy']);
   let appInfo1 = await h1.cmd('appinfo');
-  for (let i = 0; i < 60 && !(appInfo1.badge === '1' && appInfo1.attentions && appInfo1.sounds); i++) { // 三样分头发，角标常常先到
+  for (let i = 0; i < 60 && !(appInfo1.badge === '1' && appInfo1.attentions && appInfo1.sounds); i++) {
     await h1.cmd('wait 40');
     appInfo1 = await h1.cmd('appinfo');
   }
@@ -123,12 +154,12 @@ await buildHost();
   // 命令面板热切主题
   await h1.cmd('key Mod+Shift+P');
   await h1.cmd('wait 60');
-  await h1.cmd('type Tokyo Night'); // 主题排在列表下面，直接点会点不到；和人一样先搜再回车
+  await h1.cmd('type Tokyo Night');
   await h1.cmd('wait 60');
   await h1.cmd('key Enter');
   await h1.cmd('wait 60');
 
-  // 查找栏：Esc 能关，关掉后键盘回到终端；它不挡终端，开着时分屏，新窗格照样拿到键盘。曾经 Esc 没反应，之后打的字全丢
+  // 查找栏：Esc 能关，关掉后键盘回到终端；它不挡终端，开着时分屏，新窗格照样拿到键盘
   const finding = async () => (await h1.text()).includes('上一处');
   await h1.cmd('key Mod+f');
   await h1.cmd('wait 300');
@@ -141,7 +172,7 @@ await buildHost();
   await h1.cmd('key Mod+d');
   await h1.cmd('wait 300');
   const [l, r] = [await pane(backendPane), await pane(backendPane + 1)];
-  Object.assign(find, { split: r.focused, even: Math.abs(l.w - r.w) <= 2 }); // 对半分就得一样宽：曾经左边固定 480 像素
+  Object.assign(find, { split: r.focused, even: Math.abs(l.w - r.w) <= 2 });
   await h1.cmd('key Mod+w');
   await h1.cmd('wait 200');
   const findOk = Object.values(find).every(Boolean);
@@ -160,7 +191,7 @@ await buildHost();
   };
   const order = async h => ({ sessions: (await at(h, '切换会话 backend')).y < (await at(h, '切换会话 workspace')).y, tabs: (await at(h, '标签 logs')).x < Math.min(...((await h.cmd('axtree')).items ?? []).filter(x => x.label?.startsWith('标签 ') && x.label !== '标签 logs').map(x => x.x)) });
   await drag('切换会话 backend', 0, -90);
-  const still = (await pane(backendPane)).focused; // 拖完还是原来那个会话，没有被当成点击
+  const still = (await pane(backendPane)).focused;
   const w = await at(h1, '切换会话 workspace');
   await h1.cmd(`multiclick 1 ${w.x + 12} ${w.y + 10}`);
   await h1.cmd('wait 120');
@@ -173,7 +204,6 @@ await buildHost();
   const dump1 = await h1.cmd('dump');
   await h1.quit();
   const serverCleaned = !existsSync(metaPath);
-  // 界面上不显示主题名，看落盘的偏好：换主题真的生效并且存下来了
   const prefsText = readdirSync(dataDir, { recursive: true }).filter(f => f.endsWith('preferences.json')).map(f => readFileSync(join(dataDir, f), 'utf8')).join('');
 
   assertGate(
@@ -218,6 +248,72 @@ await buildHost();
       ui2.some(s => s.includes('4 窗')) &&
       dump2.rejects === 0 && h2.err === '',
     { restoredPanes, rejects: dump2.rejects, err: h2.err },
+  );
+
+  // 2.5 v0.3.0 日常高频工作流端到端门禁：内联重命名、忙进程双击 Mod+W 防误关、Mod+Shift+T 撤销关闭标签、Mod+Shift+U 跳至待处理智能体与 kex skill
+  const env3 = {
+    KUAW_NEX_HOME: join(workDir, 'kex-home-3'),
+    KUAW_DATA_DIR: join(workDir, 'kex-data-3'),
+    KUAW_KEYCHAIN_DIR: join(workDir, 'kex-kc-3'),
+    ZDOTDIR: workDir,
+    HISTFILE: '/dev/null',
+  };
+  const h3 = launch(hlAsan, ['--size', '1280x820', appBundle], env3);
+  await h3.cmd('start');
+  const kex3 = join(env3.KUAW_NEX_HOME, 'bin/kex');
+  for (let i = 0; i < 60 && !existsSync(join(env3.KUAW_NEX_HOME, 'server.json')); i++) await h3.cmd('wait 50');
+  await h3.cmd('wait 120');
+  const cli3 = (...a) => cli(env3, kex3, a);
+  const panes3 = () => { try { return JSON.parse(cli3('ls').stdout || '{}').panes ?? []; } catch { return []; } };
+  const skillOut = cli3('skill').stdout || '';
+
+  // 新建第 2 个标签并用 Ctrl+B , 内联重命名为 "deploy-tab"
+  const pDeploy = Number((cli3('window', 'new', '--name', 'temp-tab').stdout || '').trim());
+  await h3.cmd('wait 120');
+  await h3.cmd('key Ctrl+b');
+  await h3.cmd('wait 40');
+  await h3.cmd('key ,');
+  await h3.cmd('wait 100');
+  await h3.cmd('type deploy-tab');
+  await h3.cmd('wait 60');
+  await h3.cmd('key Enter');
+  await h3.cmd('wait 120');
+  const renamedOk = (await h3.text()).some(s => s.includes('deploy-tab'));
+
+  // 在 deploy-tab 启动前台忙进程 sleep 30：第一次按 Mod+W 拦截并保留窗格，2.5 秒内第二次按 Mod+W 确认关闭
+  cli3('send', '--pane', String(pDeploy), '--submit', 'sleep 30');
+  for (let i = 0; i < 50 && !panes3().find(p => p.id === pDeploy)?.foreground?.argv?.[0]?.includes('sleep'); i++) {
+    await h3.cmd('wait 50');
+  }
+  await h3.cmd('key Mod+w');
+  await h3.cmd('wait 180');
+  const survivedFirstClose = panes3().some(p => p.id === pDeploy);
+  const warnShown = (await h3.text()).some(s => s.includes('仍在运行'));
+  await h3.cmd('key Mod+w');
+  for (let i = 0; i < 40 && panes3().some(p => p.id === pDeploy); i++) await h3.cmd('wait 50');
+  const closedOnSecond = !panes3().some(p => p.id === pDeploy);
+
+  // 按 Mod+Shift+T 撤销关闭：deploy-tab 立即恢复
+  await h3.cmd('key Mod+Shift+T');
+  for (let i = 0; i < 50 && !(await h3.text()).some(s => s.includes('deploy-tab')); i++) await h3.cmd('wait 50');
+  const reopenedOk = (await h3.text()).some(s => s.includes('deploy-tab')) && panes3().length === 2;
+
+  // 在首个窗格上报 blocked 状态，按 Mod+Shift+U 一键跨标签跳回待处理智能体窗格
+  const firstId = panes3().find(p => p.windowId !== panes3().at(-1)?.windowId)?.id ?? panes3()[0]?.id;
+  cli3('agent', '--pane', String(firstId), '--name', 'gemini', '--state', 'blocked', '--msg', 'Confirm schema migration');
+  await h3.cmd('wait 120');
+  await h3.cmd('key Mod+Shift+U');
+  await h3.cmd('wait 160');
+  const focusAfterJump = ((await h3.cmd('axtree')).items ?? []).find(x => x.label === `终端 ${firstId}`)?.focused === true;
+  const dump3 = await h3.cmd('dump');
+  await h3.quit();
+
+  assertGate(
+    'Kex v0.3.0 高频工作流（ASan + UBSan）：Ctrl+B , 内联重命名、忙进程双击 Mod+W 防误关、Mod+Shift+T 撤销关闭标签、Mod+Shift+U 跳至待处理智能体与 kex skill',
+    skillOut.includes('kex-terminal-orchestration') &&
+      renamedOk && survivedFirstClose && warnShown && closedOnSecond && reopenedOk && focusAfterJump &&
+      dump3.rejects === 0 && h3.err === '',
+    { skillOk: skillOut.includes('kex-terminal-orchestration'), renamedOk, survivedFirstClose, warnShown, closedOnSecond, reopenedOk, focusAfterJump, rejects: dump3.rejects, err: h3.err },
   );
 }
 

@@ -2,7 +2,7 @@
 import { computed, ref, shallowRef } from 'vue';
 import {
   APP_ICON_VARIANTS, basename, clipboard, Dialog, fs, hasExtension, Input, keychain,
-  openFileDialog, os, playSoundCue, ScrollView, Text, View,
+  openFileDialog, playSoundCue, ScrollView, Text, View,
   type MotionProfile, type SystemSoundCue, type WindowTitlebarStyle,
 } from '@kuaw/vue';
 import {
@@ -10,7 +10,8 @@ import {
   Tabs, TabsContent, TabsList, TabsTrigger, Textarea, UiButton, useToast,
 } from '@kuaw/ui';
 import { chord, NEX_SHORTCUTS } from './keymap.ts';
-import type { NexStore } from './store.ts';
+import { getKexSkillMarkdown, type LinkEditorMode } from './links.ts';
+import type { CloseConfirmPolicy, NexStore } from './store.ts';
 import UpdateRow from './UpdateRow.vue';
 
 const props = defineProps<{
@@ -23,7 +24,6 @@ const emit = defineEmits<{
 }>();
 
 const toast = useToast();
-const canResume = os.platform() !== 'windows'; // Windows 上查不到窗格里正在跑什么
 const activeTab = shallowRef('appearance');
 const importRaw = ref('');
 const importName = ref('');
@@ -42,6 +42,14 @@ const themeOptions = computed(() =>
   })),
 );
 
+const FONT_PRESETS: readonly { label: string; value: string }[] = [
+  { label: '系统默认', value: '' },
+  { label: 'JetBrains Mono', value: 'JetBrains Mono, Menlo' },
+  { label: 'Maple Mono', value: 'Maple Mono NF, Maple Mono, Menlo' },
+  { label: 'SF Mono', value: 'SF Mono, Menlo' },
+  { label: 'Cascadia', value: 'Cascadia Code, Consolas' },
+];
+
 const motionOptions = [
   { label: 'Snappy 利落', value: 'snappy' },
   { label: 'Natural 自然', value: 'natural' },
@@ -52,6 +60,21 @@ const titlebarOptions = [
   { label: '沉浸内嵌 (hiddenInset)', value: 'hiddenInset' },
   { label: '无边框 (frameless)', value: 'frameless' },
   { label: '系统默认 (default)', value: 'default' },
+];
+
+const closeConfirmOptions = [
+  { label: '智能防误关 (automatic)', value: 'automatic' },
+  { label: '每次确认 (always)', value: 'always' },
+  { label: '从不询问 (never)', value: 'never' },
+];
+
+const linkEditorOptions = [
+  { label: '自动探测 (Cursor / VS Code / Zed / 系统)', value: 'auto' },
+  { label: '右侧分屏内打开 ($VISUAL / $EDITOR +行号)', value: 'split' },
+  { label: 'Cursor (cursor -g file:line:col)', value: 'cursor' },
+  { label: 'VS Code (code -g file:line:col)', value: 'code' },
+  { label: 'Zed (zed file:line:col)', value: 'zed' },
+  { label: '系统默认关联程序', value: 'system' },
 ];
 
 const SOUND_CUES: readonly { cue: SystemSoundCue; label: string }[] = [
@@ -136,25 +159,30 @@ async function copyCliPath() {
   await clipboard.writeText(props.store.state.cliBin);
   toast.info('已复制 kex / rex 可执行路径');
 }
+
+async function copyAgentSkill() {
+  await clipboard.writeText(getKexSkillMarkdown());
+  toast.success('已复制 Kex 智能体编排 Skill 文档', '可直接粘贴至 Claude Code / Codex / Gemini CLI 技能目录');
+}
 </script>
 
 <template>
   <Dialog
     :open="props.open"
     title="Kex 偏好设置与主题工坊"
-    description="定制终端主题、全局动效档位、15 套动态应用图标、7 种合成状态音与 rex 智能体控制面"
-    :width="660"
+    description="定制终端字体、配色主题、安全粘贴、语义跳转编辑器、7 种合成状态音与 rex 智能体控制面"
+    :width="680"
     @update:open="v => emit('update:open', v)"
   >
     <Tabs v-model="activeTab">
       <TabsList>
-        <TabsTrigger value="appearance" icon="palette" label="外观与动效" />
-        <TabsTrigger value="terminal" icon="terminal" label="音效、恢复与 rex 控制面" />
+        <TabsTrigger value="appearance" icon="palette" label="外观、字体与动效" />
+        <TabsTrigger value="terminal" icon="terminal" label="交互、恢复与 rex 控制面" />
         <TabsTrigger value="shortcuts" icon="keyboard" label="快捷键" />
       </TabsList>
 
       <TabsContent value="appearance">
-        <ScrollView class="col gap-12 pr-12" :style="{ height: 410 }">
+        <ScrollView class="col gap-12 pr-12" :style="{ height: 420 }">
           <View class="row items-end justify-between gap-12">
             <Field label="当前工作台与终端主题" class="grow">
               <Combobox
@@ -193,6 +221,54 @@ async function copyCliPath() {
             </Field>
           </View>
 
+          <Separator label="终端等宽字体族、字号与行高 (支持逗号分隔回退与 Nerd Font 图标)" />
+
+          <View class="col gap-8">
+            <Field label="等宽字体族 (Font Family)" description="留空使用系统默认等宽字体，未命中的候选字族会自动回退">
+              <InputGroup
+                :model-value="props.store.state.prefs.fontFamily"
+                placeholder="JetBrains Mono, Maple Mono, Menlo"
+                mono
+                clearable
+                @update:model-value="v => props.store.setFontFamily(v)"
+              />
+            </Field>
+            <View class="row items-center wrap gap-6">
+              <UiButton
+                v-for="fp in FONT_PRESETS"
+                :key="fp.label"
+                :variant="props.store.state.prefs.fontFamily === fp.value ? 'secondary' : 'outline'"
+                size="xs"
+                :label="fp.label"
+                @click="() => props.store.setFontFamily(fp.value)"
+              />
+            </View>
+            <View class="row items-center gap-12">
+              <View class="grow">
+                <Slider
+                  :model-value="props.store.state.prefs.fontSize"
+                  :min="11"
+                  :max="20"
+                  :step="1"
+                  label="等宽字号 (DIP)"
+                  show-value
+                  @update:model-value="v => props.store.setFontSize(v)"
+                />
+              </View>
+              <View class="grow">
+                <Slider
+                  :model-value="Math.round(props.store.state.prefs.lineHeight * 100)"
+                  :min="100"
+                  :max="150"
+                  :step="5"
+                  label="行高百分比 (%)"
+                  show-value
+                  @update:model-value="v => props.store.setLineHeight(v / 100)"
+                />
+              </View>
+            </View>
+          </View>
+
           <Separator label="15 套动态应用图标配色 (5 强调色 × 3 底座，实时热切 Dock / 窗口图标)" />
 
           <View class="row items-center wrap gap-6">
@@ -214,16 +290,6 @@ async function copyCliPath() {
               <Text class="text-10 text-text">{{ ic.label }}</Text>
             </View>
           </View>
-
-          <Slider
-            :model-value="props.store.state.prefs.fontSize"
-            :min="11"
-            :max="20"
-            :step="1"
-            label="终端等宽字号 (DIP)"
-            show-value
-            @update:model-value="v => props.store.setFontSize(v)"
-          />
 
           <Separator label="16 色 ANSI 调色板实时编辑" />
 
@@ -294,7 +360,7 @@ async function copyCliPath() {
       </TabsContent>
 
       <TabsContent value="terminal">
-        <ScrollView class="col gap-10 pr-12" :style="{ height: 410 }">
+        <ScrollView class="col gap-10 pr-12" :style="{ height: 420 }">
           <UpdateRow :store="props.store" />
           <View class="row items-start gap-12">
             <Field label="默认 Shell 路径" description="留空自动使用系统登录 Shell ($SHELL / PowerShell)" class="grow">
@@ -317,16 +383,47 @@ async function copyCliPath() {
             </Field>
           </View>
 
+          <View class="row items-start justify-between gap-12 wrap">
+            <Field label="关闭运行中窗格确认策略" description="智能模式下仅在前台程序或智能体未退出时提醒">
+              <SegmentedControl
+                :model-value="props.store.state.prefs.confirmClose"
+                :options="closeConfirmOptions"
+                size="xs"
+                @update:model-value="v => { props.store.state.prefs.confirmClose = v as CloseConfirmPolicy; props.store.savePrefs(); }"
+              />
+            </Field>
+            <Field label="按住 ⌘/Ctrl 点击文件:行:列跳转方式" class="grow">
+              <Combobox
+                :model-value="props.store.state.prefs.linkEditor"
+                :options="linkEditorOptions"
+                class="w-260"
+                @update:model-value="v => { props.store.state.prefs.linkEditor = v as LinkEditorMode; props.store.savePrefs(); }"
+              />
+            </Field>
+          </View>
+
           <View class="col gap-6">
+            <View class="row items-center gap-16 wrap">
+              <Switch
+                :model-value="props.store.state.prefs.confirmMultilinePaste"
+                label="多行命令粘贴前弹出审阅确认框 (防立即回车执行)"
+                @update:model-value="v => { props.store.state.prefs.confirmMultilinePaste = v; props.store.savePrefs(); }"
+              />
+              <Switch
+                :model-value="props.store.state.prefs.trimPasteWhitespace"
+                label="单行文本粘贴自动裁剪首尾多余空白"
+                @update:model-value="v => { props.store.state.prefs.trimPasteWhitespace = v; props.store.savePrefs(); }"
+              />
+            </View>
             <Switch
               :model-value="props.store.state.prefs.restoreSessions"
               label="重启应用时自动恢复会话、窗口标签、分屏比例与工作目录"
               @update:model-value="v => { props.store.state.prefs.restoreSessions = v; props.store.savePrefs(); props.store.saveTopologyNow(); }"
             />
-            <View v-if="canResume && props.store.state.prefs.restoreSessions" class="col gap-6">
+            <View v-if="props.store.state.prefs.restoreSessions" class="col gap-6">
               <Switch
                 :model-value="props.store.state.prefs.resumePrograms"
-                label="接着跑重启前的程序：Claude Code 回到原来的对话"
+                label="接着跑重启前的程序：Claude Code / Codex / Gemini CLI 回到原来的对话"
                 @update:model-value="v => { props.store.state.prefs.resumePrograms = v; props.store.savePrefs(); void props.store.refreshPanes(); }"
               />
               <Field v-if="props.store.state.prefs.resumePrograms" label="还要重新跑起来的程序" description="逗号隔开，会用原来的参数再跑一遍，所以只写重复跑也没事的">
@@ -413,9 +510,12 @@ async function copyCliPath() {
             </View>
             <Text selectable class="text-11 mono text-muted">CLI 路径：{{ props.store.state.cliBin || '初始化中…' }}</Text>
             <Text selectable class="text-11 mono text-muted">配置目录：{{ props.store.state.nexHome || '初始化中…' }}</Text>
-            <View class="row items-center justify-between pt-2">
-              <Text class="text-11 text-muted">所有新终端已自动注入 $REX_BLOCK / $KUAW_NEX_PANE_ID / $OSC7577_TOKEN</Text>
-              <UiButton variant="outline" size="xs" icon="copy" label="复制 CLI 路径" @click="copyCliPath" />
+            <View class="row items-center justify-between gap-6 pt-2 wrap">
+              <Text class="text-11 text-muted">支持运行 `kex skill` 输出智能体分屏编排规范</Text>
+              <View class="row items-center gap-6">
+                <UiButton variant="outline" size="xs" icon="bot" label="复制 Agent Skill 指引" @click="copyAgentSkill" />
+                <UiButton variant="outline" size="xs" icon="copy" label="复制 CLI 路径" @click="copyCliPath" />
+              </View>
             </View>
           </View>
 
@@ -438,7 +538,7 @@ async function copyCliPath() {
       </TabsContent>
 
       <TabsContent value="shortcuts">
-        <ScrollView class="col gap-4 pr-12" :style="{ height: 410 }">
+        <ScrollView class="col gap-4 pr-12" :style="{ height: 420 }">
           <View
             v-for="sc in NEX_SHORTCUTS"
             :key="sc.id"

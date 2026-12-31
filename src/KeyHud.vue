@@ -9,6 +9,8 @@ const leader: readonly KeyHintEntry[] = [
   { key: '" / s', label: '向下分屏' },
   { key: 'c', label: '新建窗口标签' },
   { key: 'n / p', label: '切换窗口标签' },
+  { key: ', / $', label: '重命名标签 / 会话' },
+  { key: 'u', label: '跳至待处理智能体' },
   { key: 'w', label: '搬到单独窗口 / 放回' },
   { key: 'z', label: '最大化窗格' },
   { key: 'r', label: '调整尺寸模式' },

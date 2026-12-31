@@ -25,7 +25,10 @@ export const TerminalPane = defineComponent({
       return { foreground: t.foreground, background: t.background, cursor: t.cursor, selection: t.selection, palette: t.ansi };
     });
     const active = computed(() => p.tab.activePaneId === p.paneId); // 每个窗口各有一个
-    const covered = computed(() => !p.tab.away && (st.commandOpen || st.switcherOpen || st.settingsOpen)); // 弹窗都开在主窗口，挡不到单独窗口
+    const covered = computed(() => !p.tab.away && (
+      st.commandOpen || st.switcherOpen || st.settingsOpen ||
+      Boolean(st.renameTarget) || Boolean(st.pasteReview) || Boolean(st.closeConfirm)
+    )); // 弹窗都开在主窗口，挡不到单独窗口
     const take = () => { if (active.value && !covered.value) void nextTick(() => term.value?.focus()); };
     onMounted(take);
     watch([active, covered], take); // 切到这个窗格，或者挡着它的弹窗关了：键盘还给终端
@@ -36,7 +39,7 @@ export const TerminalPane = defineComponent({
     const on = (fn: () => void) => () => { p.store.focusPane(p.paneId); fn(); };
     const menu = (): UiMenuItem[] => [
       { id: 'copy', label: '复制', icon: 'copy', shortcut: chord('Mod+C'), onSelect: () => { void term.value?.copy().then(ok => { if (!ok) void p.store.copyPaneCapture(p.paneId); }); } },
-      { id: 'paste', label: '粘贴', icon: 'terminal', shortcut: chord('Mod+V'), onSelect: () => { void term.value?.paste(); } },
+      { id: 'paste', label: '粘贴（支持剪贴板截图）', icon: 'terminal', shortcut: chord('Mod+V'), onSelect: () => { void term.value?.paste(); } },
       { separator: true },
       { id: 'split-right', label: '向右分屏', icon: 'splitHorizontal', shortcut: chord('Mod+D'), onSelect: on(() => { void p.store.splitActivePane('right'); }) },
       { id: 'split-down', label: '向下分屏', icon: 'splitVertical', shortcut: chord('Mod+Shift+D'), onSelect: on(() => { void p.store.splitActivePane('below'); }) },
@@ -47,7 +50,7 @@ export const TerminalPane = defineComponent({
       { id: 'reveal', label: '在文件管理器中显示目录', icon: 'folderOpen', onSelect: () => { void p.store.revealPaneCwd(p.paneId); } },
       { id: 'away', label: p.tab.away ? '标签放回主窗口' : '标签搬到单独的窗口', icon: p.tab.away ? 'minimize' : 'maximize', shortcut: 'Ctrl+B W', onSelect: () => p.store.toggleAway(p.tab.id) },
       { separator: true },
-      { id: 'close', label: '关闭窗格', icon: 'trash', shortcut: chord('Mod+W'), danger: true, onSelect: () => { void p.store.closePane(p.paneId); } },
+      { id: 'close', label: '关闭窗格', icon: 'trash', shortcut: chord('Mod+W'), danger: true, onSelect: () => { void p.store.requestClosePane(p.paneId, 'ui'); } },
     ];
 
     return () => {
@@ -70,7 +73,9 @@ export const TerminalPane = defineComponent({
             <Terminal
               ref={term as any}
               paneId={p.paneId}
+              fontFamily={st.prefs.fontFamily}
               fontSize={st.prefs.fontSize}
+              lineHeight={st.prefs.lineHeight}
               padding={10}
               dim={p.split && !active.value ? 0.4 : 0}
               theme={theme.value}
@@ -79,6 +84,8 @@ export const TerminalPane = defineComponent({
               ariaLabel={`终端 ${p.paneId}`}
               class="grow"
               onFocus={() => { if (!active.value) p.store.focusPane(p.paneId); }}
+              onLink={(url, info) => { void p.store.openTerminalLink(url, info); }}
+              onPaste={txt => p.store.handleTerminalPaste(p.paneId, txt)}
             />
             {note || dropOver.value ? (
               <View floating class="row justify-end items-start p-10">{/* 铺满整个窗格只为靠右；没有事件处理，点击会穿过去落到终端上 */}

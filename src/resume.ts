@@ -10,6 +10,16 @@ export interface ResumePlan {
 
 const UUID = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
+const SHELL_NAMES = new Set([
+  'sh', 'bash', 'zsh', 'fish', 'dash', 'ash', 'ksh', 'mksh', 'oksh', 'yash',
+  'tcsh', 'csh', 'nu', 'elvish', 'xonsh', 'pwsh', 'powershell', 'cmd',
+]);
+
+/** 判断可执行程序名是否为空闲登录/交互 Shell（供关闭确认门禁识别前台忙进程） */
+export function isShellProgram(raw: string): boolean {
+  const stem = basename(raw).replace(/^-/, '').replace(/\.exe$/i, '').toLowerCase();
+  return SHELL_NAMES.has(stem);
+}
 
 /** 参数后面带几个值：0 不带；1 带一个；'?' 可带可不带；'*' 一直到下一个 - 开头的为止 */
 type Arity = 0 | 1 | '?' | '*';
@@ -31,14 +41,17 @@ const CLAUDE_DROP = new Map<string, Arity>([
 const REPORTED: Record<string, readonly (string | RegExp)[]> = {
   claude: ['--resume', UUID],
   codex: ['resume', UUID],
+  gemini: ['--resume', /^(latest|\d+|[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12})$/i],
   opencode: ['--session', /^\w{1,128}$/],
   pi: ['--session', UUID],
 };
 
 /** 程序的名字。npm 装的命令行工具实际跑的是 `node /路径/工具名 …`，要看第二个 */
 function programOf(argv: readonly string[]): { name: string; args: readonly string[] } {
-  const first = basename(argv[0] ?? '');
-  return /^(node|bun)$/.test(first) && argv[1] ? { name: basename(argv[1]).replace(/\.[cm]?js$/, ''), args: argv.slice(2) } : { name: first, args: argv.slice(1) };
+  const first = basename(argv[0] ?? '').replace(/\.exe$/i, '');
+  return /^(node|bun)$/.test(first) && argv[1]
+    ? { name: basename(argv[1]).replace(/\.[cm]?js$/, '').replace(/\.exe$/i, ''), args: argv.slice(2) }
+    : { name: first, args: argv.slice(1) };
 }
 
 /** 从启动参数里挑出恢复时要带的；碰到不认识的参数返回 null。开头的提示词不带：重发一遍等于让它把活再干一次 */
@@ -104,14 +117,15 @@ export function planResume(fg: PtyForeground | null | undefined, extra: string):
   }
   if (reported) return plan(said);
 
-  const listed = extra.split(/[,，\n]/).map(s => s.trim().split(/\s+/)).some(([p, ...rest]) => p && p === name && rest.every((w, i) => w === args[i]));
+  const listed = extra.split(/[,，\n]/).map(s => s.trim().split(/\s+/)).some(([p, ...rest]) => p && p.replace(/\.exe$/i, '') === name && rest.every((w, i) => w === args[i]));
   return listed ? plan(said ?? argv) : null;
 }
 
 /** 拼成一行能敲进 shell 的命令；拼不安全就返回 null。开头留个空格：多数 shell 的设置里，这样的命令不进历史 */
 export function toShellLine(argv: readonly string[], shell: string): string | null {
   if (!argv.length || argv.some(a => typeof a !== 'string' || CONTROL.test(a))) return null;
-  const sh = basename(shell), fish = sh === 'fish', posix = !sh || /^(ba|z|da|a|k|mk|ok|ya)?sh$/.test(sh);
+  const sh = basename(shell).replace(/\.exe$/i, '').toLowerCase();
+  const fish = sh === 'fish', posix = !sh || /^(ba|z|da|a|k|mk|ok|ya)?sh$/.test(sh);
   let line = '';
   for (const a of argv) {
     if (/^[\w./:@%+,-][\w./:@%+,=-]*$/.test(a)) line += ` ${a}`;

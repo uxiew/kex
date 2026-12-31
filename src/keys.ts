@@ -15,12 +15,14 @@ export function useKexKeys(store: NexStore, me: string) {
   const inMain = (fn: () => void) => () => { if (me) store.raise(); fn(); };
 
   on('Mod+T', () => { void store.createWindow(); });
+  on('Mod+Shift+T', inMain(() => { void store.reopenClosedWindow(); }));
   on('Mod+Shift+N', inMain(() => { void store.createSession(); }));
+  on('Mod+Shift+U', () => { store.jumpToUrgentPane(); });
   on('Ctrl+B', () => { st.keyMode = 'leader'; });
   on('Mod+D', () => { void store.splitActivePane('right'); });
   on('Mod+Shift+D', () => { void store.splitActivePane('below'); });
   on('Mod+Shift+Enter', () => store.toggleZoom());
-  on('Mod+W', () => { void store.closePane(store.activePaneId.value); });
+  on('Mod+W', () => { void store.requestClosePane(store.activePaneId.value, 'key'); });
   on('Mod+ArrowUp', () => store.jumpToPrompt(-1));
   on('Mod+ArrowDown', () => store.jumpToPrompt(1));
   on('Mod+B', inMain(() => {
@@ -55,8 +57,11 @@ export function useKexKeys(store: NexStore, me: string) {
       else if (low === 'p') store.cycleWindow(-1);
       else if (low === 'w') store.toggleAway();
       else if (low === 'z') store.toggleZoom();
-      else if (low === 'x') void store.closePane(store.activePaneId.value);
+      else if (low === 'x') void store.requestClosePane(store.activePaneId.value, 'key');
       else if (low === 'r') st.keyMode = 'resize';
+      else if (low === 'u') store.jumpToUrgentPane();
+      else if (k === ',') { if (me) store.raise(); store.openRenameWindow(store.activeWindow.value?.id); }
+      else if (k === '$') { if (me) store.raise(); store.openRenameSession(store.activeSession.value?.id); }
       else if (k === 'ArrowLeft' || low === 'h') store.navigateAdjacent('left');
       else if (k === 'ArrowRight' || low === 'l') store.navigateAdjacent('right');
       else if (k === 'ArrowUp' || low === 'k') store.navigateAdjacent('up');

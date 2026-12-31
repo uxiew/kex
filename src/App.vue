@@ -2,12 +2,12 @@
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
 import {
   APP_ICON_VARIANTS, basename, clipboard, onAppMenu, onLaunch, Popover,
-  pty, quitApp, ScrollView, setAppMenu, showWindow, Split, Text, Tooltip,
+  quitApp, ScrollView, setAppMenu, showWindow, Split, Text, Tooltip,
   useTray, useViewport, useWindowPersist, View,
   type AgentState,
 } from '@kuaw/vue';
 import {
-  Alert, Badge, CommandPalette, ContextMenu, Empty, SegmentedControl, Sortable, Spinner, ToastHost,
+  Alert, AlertDialog, Badge, CommandPalette, ContextMenu, Empty, SegmentedControl, Sortable, Spinner, ToastHost,
   UiButton, UiIcon, WindowTitlebar,
   type CommandItem, type UiMenuItem, type UiTone,
 } from '@kuaw/ui';
@@ -15,6 +15,8 @@ import { AwayWindow } from './AwayWindow.tsx';
 import FindBar from './FindBar.vue';
 import KeyHud from './KeyHud.vue';
 import { collectPaneIds } from './layout.ts';
+import PasteConfirmDialog from './PasteConfirmDialog.vue';
+import RenameDialog from './RenameDialog.vue';
 import SettingsDialog from './SettingsDialog.vue';
 import { Sidebar } from './Sidebar.tsx';
 import { MainArea } from './SplitTree.tsx';
@@ -86,7 +88,10 @@ onMounted(() => {
       title: '会话与窗口',
       items: [
         { id: 'menu.newWindow', label: '新建窗口标签', shortcut: chord('Mod+T') },
+        { id: 'menu.reopenWindow', label: '恢复最近关闭的窗口标签', shortcut: chord('Mod+Shift+T') },
         { id: 'menu.newSession', label: '新建独立会话', shortcut: chord('Mod+Shift+N') },
+        { id: 'menu.renameWindow', label: '重命名当前窗口标签…' },
+        { id: 'menu.renameSession', label: '重命名当前会话…' },
         { id: 'menu.switcher', label: '快速切换会话与窗口…', shortcut: chord('Mod+K') },
         { id: 'menu.moveTab', label: '标签搬到单独的窗口 / 放回主窗口' },
         { separator: true },
@@ -101,6 +106,7 @@ onMounted(() => {
         { id: 'menu.zoomPane', label: '最大化 / 还原当前分屏', shortcut: chord('Mod+Shift+Enter') },
         { id: 'menu.resizeMode', label: '进入键盘调整分屏比例模式' },
         { separator: true },
+        { id: 'menu.jumpUrgent', label: '跳至待处理智能体窗格', shortcut: chord('Mod+Shift+U') },
         { id: 'menu.prevPrompt', label: '跳至上一处命令提示符', shortcut: chord('Mod+ArrowUp') },
         { id: 'menu.nextPrompt', label: '跳至下一处命令提示符', shortcut: chord('Mod+ArrowDown') },
       ],
@@ -109,7 +115,7 @@ onMounted(() => {
       title: '编辑',
       items: [
         { id: 'menu.copyScreen', label: '复制当前屏幕文本' },
-        { id: 'menu.paste', label: '粘贴到当前终端', shortcut: chord('Mod+V') },
+        { id: 'menu.paste', label: '粘贴到当前终端（支持剪贴板截图）', shortcut: chord('Mod+V') },
         { id: 'menu.find', label: '在终端历史中查找…', shortcut: chord('Mod+F') },
       ],
     },
@@ -127,19 +133,23 @@ onMounted(() => {
     if (id === 'menu.settings') store.state.settingsOpen = true;
     else if (id === 'menu.quit') quitApp();
     else if (id === 'menu.newWindow') void store.createWindow();
+    else if (id === 'menu.reopenWindow') void store.reopenClosedWindow();
     else if (id === 'menu.newSession') void store.createSession();
+    else if (id === 'menu.renameWindow') store.openRenameWindow();
+    else if (id === 'menu.renameSession') store.openRenameSession();
     else if (id === 'menu.switcher') store.state.switcherOpen = true;
-    else if (id === 'menu.closePane') void store.closePane(store.activePaneId.value);
+    else if (id === 'menu.closePane') void store.requestClosePane(store.activePaneId.value, 'ui');
     else if (id === 'menu.splitRight') void store.splitActivePane('right');
     else if (id === 'menu.splitDown') void store.splitActivePane('below');
     else if (id === 'menu.zoomPane') store.toggleZoom();
     else if (id === 'menu.resizeMode') store.state.keyMode = 'resize';
+    else if (id === 'menu.jumpUrgent') store.jumpToUrgentPane();
     else if (id === 'menu.prevPrompt') store.jumpToPrompt(-1);
     else if (id === 'menu.nextPrompt') store.jumpToPrompt(1);
     else if (id === 'menu.copyScreen') void store.copyPaneCapture(store.activePaneId.value);
     else if (id === 'menu.paste') {
       void clipboard.readText().then(txt => {
-        if (txt && store.activePaneId.value) void pty.write(store.activePaneId.value, txt, { paste: true });
+        if (store.activePaneId.value) void store.handleTerminalPaste(store.activePaneId.value, txt);
       });
     } else if (id === 'menu.find') store.openFind(store.state.frontId);
     else if (id === 'menu.moveTab') store.toggleAway();
@@ -177,6 +187,16 @@ const commandItems = computed<CommandItem[]>(() => {
       onSelect: () => { void store.createWindow(); },
     },
     {
+      id: 'cmd.reopenWindow',
+      group: '会话与分屏',
+      label: 'Reopen Closed Tab: 恢复最近关闭的窗口标签',
+      icon: 'refresh',
+      shortcut: chord('Mod+Shift+T'),
+      badge: store.state.closedWindowsCount > 0 ? `${store.state.closedWindowsCount}` : undefined,
+      keywords: ['undo', 'reopen', 'closed', 'tab', 'restore'],
+      onSelect: () => { void store.reopenClosedWindow(); },
+    },
+    {
       id: 'cmd.newSession',
       group: '会话与分屏',
       label: 'New Session: 新建独立终端会话',
@@ -184,6 +204,24 @@ const commandItems = computed<CommandItem[]>(() => {
       shortcut: chord('Mod+Shift+N'),
       keywords: ['new', 'session', 'workspace'],
       onSelect: () => { void store.createSession(); },
+    },
+    {
+      id: 'cmd.renameWindow',
+      group: '会话与分屏',
+      label: 'Rename Active Tab: 重命名当前窗口标签',
+      icon: 'fileCode',
+      shortcut: 'Ctrl+B ,',
+      keywords: ['rename', 'tab', 'window', 'title'],
+      onSelect: () => store.openRenameWindow(),
+    },
+    {
+      id: 'cmd.renameSession',
+      group: '会话与分屏',
+      label: 'Rename Active Session: 重命名当前会话',
+      icon: 'folderOpen',
+      shortcut: 'Ctrl+B $',
+      keywords: ['rename', 'session', 'workspace'],
+      onSelect: () => store.openRenameSession(),
     },
     {
       id: 'cmd.splitRight',
@@ -228,7 +266,7 @@ const commandItems = computed<CommandItem[]>(() => {
       icon: 'trash',
       shortcut: chord('Mod+W'),
       keywords: ['close', 'kill', 'pane'],
-      onSelect: () => { void store.closePane(store.activePaneId.value); },
+      onSelect: () => { void store.requestClosePane(store.activePaneId.value, 'ui'); },
     },
     {
       id: 'cmd.moveTab',
@@ -238,6 +276,15 @@ const commandItems = computed<CommandItem[]>(() => {
       shortcut: 'Ctrl+B W',
       keywords: ['detach', 'window', 'tab', 'move'],
       onSelect: () => store.moveAway(),
+    },
+    {
+      id: 'cmd.jumpUrgent',
+      group: '编程智能体',
+      label: 'Jump to Waiting Agent: 跳至待处理智能体窗格',
+      icon: 'bell',
+      shortcut: chord('Mod+Shift+U'),
+      keywords: ['urgent', 'blocked', 'unread', 'agent', 'attention'],
+      onSelect: () => { store.jumpToUrgentPane(); },
     },
     {
       id: 'cmd.agentClaude',
@@ -262,6 +309,19 @@ const commandItems = computed<CommandItem[]>(() => {
         void store.splitActivePane('right', {
           title: 'Codex',
           cmd: agentCommand('codex'),
+        });
+      },
+    },
+    {
+      id: 'cmd.agentGemini',
+      group: '编程智能体',
+      label: 'Launch Gemini CLI in Split: 右侧启动 Gemini 协作分屏',
+      icon: 'spark',
+      keywords: ['gemini', 'agent', 'ai', 'split'],
+      onSelect: () => {
+        void store.splitActivePane('right', {
+          title: 'Gemini CLI',
+          cmd: agentCommand('gemini'),
         });
       },
     },
@@ -317,7 +377,7 @@ const commandItems = computed<CommandItem[]>(() => {
       label: 'Preferences & Theme Studio: 打开偏好设置与主题工坊',
       icon: 'settings',
       shortcut: chord('Mod+,'),
-      keywords: ['settings', 'preferences', 'theme', 'import', 'sound', 'icon'],
+      keywords: ['settings', 'preferences', 'theme', 'import', 'sound', 'icon', 'font'],
       onSelect: () => { store.state.settingsOpen = true; },
     },
   ];
@@ -427,9 +487,10 @@ const sortedActivities = computed<AgentActivityItem[]>(() => {
 const totalBadges = computed(() => Math.max(store.totalUnreadAlerts.value, store.unreadActivityCount.value));
 const activeWindows = computed(() => store.activeSession.value?.windows.filter(w => !w.away) ?? []); // 标签栏上只放还在主窗口里的
 const tabMenu = (win: NexWindow): UiMenuItem[] => [
-  { id: 'away', label: '搬到单独的窗口', icon: 'maximize', onSelect: () => store.moveAway(win.id) },
+  { id: 'rename', label: '重命名标签…', icon: 'fileCode', shortcut: 'Ctrl+B ,', onSelect: () => store.openRenameWindow(win.id) },
+  { id: 'away', label: '搬到单独的窗口', icon: 'maximize', shortcut: 'Ctrl+B W', onSelect: () => store.moveAway(win.id) },
   { separator: true },
-  { id: 'close', label: '关闭标签', icon: 'trash', danger: true, onSelect: () => { void store.closeWindow(win.id); } },
+  { id: 'close', label: '关闭标签', icon: 'trash', danger: true, onSelect: () => { void store.requestCloseWindow(win.id, 'ui'); } },
 ];
 
 /** 标签上只显示这一页里最急的状态。正在看的那页不用提醒 */
@@ -503,7 +564,7 @@ function tabState(win: NexWindow): AgentState {
                         :aria-label="`关闭标签 ${win.name}`"
                         class="row items-center justify-center w-16 h-16 rounded-3"
                         hover-class="bg-panel"
-                        @click="(e) => { e.stopPropagation(); void store.closeWindow(win.id); }"
+                        @click="(e) => { e.stopPropagation(); void store.requestCloseWindow(win.id, 'ui'); }"
                       >
                         <UiIcon name="close" :size="10" class="text-muted" />
                       </View>
@@ -528,6 +589,19 @@ function tabState(win: NexWindow): AgentState {
       </template>
 
       <template #right>
+        <Tooltip v-if="totalBadges > 0" :content="`跳至待处理智能体窗格 (${chord('Mod+Shift+U')})`">
+          <View
+            role="button"
+            aria-label="跳至待处理智能体窗格"
+            class="row items-center gap-4 px-8 h-26 rounded-6 bg-select border-1 border-accent"
+            hover-class="bg-control"
+            @click="() => store.jumpToUrgentPane()"
+          >
+            <UiIcon name="bot" :size="12" class="text-warning" />
+            <Text class="text-11 text-warning">待处理</Text>
+          </View>
+        </Tooltip>
+
         <!-- 智能体实时活动与通知中心（支持按阻塞优先级或按会话分组） -->
         <Popover placement="bottom-end" :width="348" popup-class="col p-10 gap-8 rounded-8 border-1 border-line bg-panel">
           <template #trigger="{ toggle }">
@@ -565,7 +639,7 @@ function tabState(win: NexWindow): AgentState {
               v-if="sortedActivities.length === 0"
               icon="bot"
               title="暂无待处理通知"
-              description="后台分屏中的 Claude Code / Codex / rex 任务阻塞或完成时将在此汇总"
+              description="后台分屏中的 Claude Code / Codex / Gemini CLI 任务阻塞或完成时将在此汇总"
             />
             <ScrollView v-else class="col gap-6 pr-10" :style="{ height: Math.min(260, sortedActivities.length * 64) }">
               <View
@@ -664,6 +738,25 @@ function tabState(win: NexWindow): AgentState {
 
     <!-- 偏好设置与四合一主题工坊 (Mod+,) -->
     <SettingsDialog v-model:open="store.state.settingsOpen" :store="store" />
+
+    <!-- 会话与窗口标签重命名弹窗 -->
+    <RenameDialog :store="store" />
+
+    <!-- 多行与高风险粘贴审阅弹窗 -->
+    <PasteConfirmDialog :store="store" />
+
+    <!-- 忙进程防误关确认弹窗 -->
+    <AlertDialog
+      :open="Boolean(store.state.closeConfirm)"
+      :title="store.state.closeConfirm?.title ?? '确认关闭？'"
+      :description="store.state.closeConfirm?.description"
+      confirm-label="确认终止并关闭"
+      cancel-label="取消"
+      destructive
+      @update:open="v => { if (!v) store.state.closeConfirm = null; }"
+      @confirm="() => { void store.confirmPendingClose(); }"
+      @cancel="() => { store.state.closeConfirm = null; }"
+    />
 
     <!-- 全局轻提示宿主 -->
     <ToastHost />
