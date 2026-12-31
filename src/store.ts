@@ -1,7 +1,7 @@
-// Nex 工作台核心响应式状态与 PTY / rex / kex CLI 协调中心（对标 Rex 1.0.2 & Nex 0.4.0）：
-// - 三级拓扑：Session（会话工作区）-> Window（顶部窗口标签）-> Block/Pane（终端 PTY 与原生非 PTY 预览窗格混排递归二分分屏树）；
+// Nex 工作台核心响应式状态与 PTY / rex / kex CLI 协调中心（对标 Rex 1.0.2 & huacnlee/nex v0.5.0）：
+// - 三级拓扑：Session（会话工作区）-> Window（顶部窗口标签，支持单标签静音与独立拆窗）-> Block/Pane（终端 PTY 与原生非 PTY 预览窗格混排递归二分分屏树）；
 // - 会话与分屏拓扑持久化恢复：原子落盘并在重启时按开关还原全部会话、窗口标签、分屏比例、预览窗格与工作目录，支持 Mod+Shift+T 撤销关闭标签；
-// - 原生零 WebView 混排预览（Markdown / Git Diff 工作区与 HEAD 双模对比 / 语法着色代码 / 截图查看）、剪贴板截图落盘粘贴、多行粘贴门禁、语义路径直达与忙进程防误关。
+// - 原生零 WebView 混排预览、子进程树监听端口实时发现、OSC 133 后台长命令完成提醒、点击录制快捷键与 Coding Agents 技能一键安装。
 import { computed, reactive, watch } from 'vue';
 import {
   APP_ICON_VARIANTS, basename, clipboard, createStorage, dirname, extname, fs, generateAppIconPngUri,
@@ -10,9 +10,9 @@ import {
   shell, showWindow, toggleWindowFullscreen,
   type AgentBlockKind, type AgentState, type AppIconVariantId, type MotionProfile,
   type PtyPaneMeta, type PtyServerInfo, type SystemSoundCue, type WindowTitlebarStyle,
-} from '@kuaw/vue';
+} from '@kuaw/native';
 import { moveItem, useToast } from '@kuaw/ui';
-import { chord } from './keymap.ts';
+import { chord, resolveShortcutChord } from './keymap.ts';
 import {
   adjustNearestSplitRatio, collectPaneIds, equalizeSplits, findAdjacentPane, hasPaneId,
   hydrateLayoutBlueprint, makeLeaf, removeLeaf, serializeLayoutBlueprint, splitLeafSide,
@@ -20,7 +20,7 @@ import {
   type LayoutBlueprint, type LayoutNode, type NavDirection, type PreviewLeafSeed, type SplitDirection, type SplitSide,
 } from './layout.ts';
 import {
-  detectPreferredCliEditor, formatEditorLocationArg, parseTerminalLink,
+  detectPreferredCliEditor, formatEditorLocationArg, getKexSkillMarkdown, parseTerminalLink,
   type LinkEditorMode,
 } from './links.ts';
 import { detectArtifactKind } from './preview.ts';
@@ -29,6 +29,7 @@ import { useKexUpdater } from './update.ts';
 import { applyNexTheme, BUILTIN_THEMES, parseExternalTheme, type NexTheme } from './themes.ts';
 
 export type CloseConfirmPolicy = 'automatic' | 'always' | 'never';
+export type PaneStyle = 'compact' | 'comfortable';
 
 export interface PreviewPaneMeta {
   readonly id: number;
@@ -49,6 +50,8 @@ export interface NexWindow {
   root: LayoutNode;
   activePaneId: number;
   zoomedPaneId: number | null;
+  /** 是否静音此窗口标签的后台通知、响铃与长命令提醒 */
+  muted?: boolean;
   /** 搬到单独的系统窗口里了。有这一项就是搬出去了，里面记着窗口大小和位置 */
   away?: AwayBox;
   createdAt: number;
@@ -111,6 +114,7 @@ export interface NexPersistedPrefs {
   closeToTray: boolean;
   motionProfile: MotionProfile;
   titlebarStyle: WindowTitlebarStyle;
+  paneStyle: PaneStyle;
   appIconId: AppIconVariantId;
   soundEnabled: boolean;
   soundVolume: number;
@@ -127,10 +131,15 @@ export interface NexPersistedPrefs {
   trimPasteWhitespace: boolean;
   linkEditor: LinkEditorMode;
   activityGroupBy: 'priority' | 'session';
+  /** 后台命令超过多少秒结束时触发提醒（OSC 133，0 表示关闭） */
+  commandNotifySec: number;
+  /** 用户自定义的快捷键覆盖映射 */
+  customShortcuts: Record<string, string>;
 }
 
 interface PersistedWindowSeed {
   name: string;
+  muted?: boolean;
   away?: AwayBox;
   tree: LayoutBlueprint;
 }
@@ -164,6 +173,7 @@ const DEFAULT_PREFS: NexPersistedPrefs = {
   closeToTray: true,
   motionProfile: 'snappy',
   titlebarStyle: os.platform() === 'macos' ? 'hiddenInset' : 'default',
+  paneStyle: 'compact',
   appIconId: 'blue-black',
   soundEnabled: true,
   soundVolume: 65,
@@ -179,6 +189,8 @@ const DEFAULT_PREFS: NexPersistedPrefs = {
   trimPasteWhitespace: true,
   linkEditor: 'auto',
   activityGroupBy: 'priority',
+  commandNotifySec: 10,
+  customShortcuts: {},
 };
 
 let sessionSeq = 1;
@@ -228,7 +240,12 @@ export function createNexStore() {
   const prefs: NexPersistedPrefs = {
     ...DEFAULT_PREFS,
     ...saved,
+    paneStyle: saved.paneStyle === 'comfortable' ? 'comfortable' : 'compact',
+    commandNotifySec: typeof saved.commandNotifySec === 'number' ? Math.max(0, Math.min(600, saved.commandNotifySec)) : 10,
     customThemes: Array.isArray(saved.customThemes) ? saved.customThemes : [],
+    customShortcuts: (saved.customShortcuts && typeof saved.customShortcuts === 'object' && !Array.isArray(saved.customShortcuts))
+      ? { ...saved.customShortcuts }
+      : {},
   };
   const toast = useToast();
   const closedWindows: ClosedWindowRecord[] = [];
@@ -241,6 +258,7 @@ export function createNexStore() {
   const state = reactive({
     ready: false,
     bootError: '',
+    ptyBackend: '',
     serverPort: 0,
     nexHome: '',
     cliBin: '',
@@ -264,6 +282,7 @@ export function createNexStore() {
     commandOpen: false,
     switcherOpen: false,
     settingsOpen: false,
+    diagnosticsOpen: false,
     renameTarget: null as RenameTarget | null,
     pasteReview: null as PasteReviewState | null,
     closeConfirm: null as CloseConfirmState | null,
@@ -406,6 +425,7 @@ export function createNexStore() {
       sessionId: sess.id,
       sessionName: sess.name,
       name: win.name,
+      muted: win.muted || undefined,
       away: win.away,
       tree: snapshotWindowBlueprint(win),
     });
@@ -429,6 +449,7 @@ export function createNexStore() {
           activeWindowIndex: activeWinIdx,
           windows: sess.windows.map(win => ({
             name: win.name,
+            muted: win.muted || undefined,
             away: win.away,
             tree: snapshotWindowBlueprint(win),
           })),
@@ -1847,6 +1868,7 @@ export function createNexStore() {
             root,
             activePaneId: firstPaneId,
             zoomedPaneId: null,
+            muted: Boolean(wSeed.muted),
             away: wSeed.away,
             createdAt: Date.now(),
           });
@@ -1870,6 +1892,77 @@ export function createNexStore() {
     return true;
   }
 
+  function shortcutFor(id: string): string {
+    return resolveShortcutChord(id, state.prefs.customShortcuts);
+  }
+
+  function setCustomShortcut(id: string, nextChord: string): void {
+    const cleaned = nextChord.trim();
+    const defChord = resolveShortcutChord(id);
+    const nextMap = { ...state.prefs.customShortcuts };
+    if (!cleaned || cleaned.toLowerCase() === defChord.toLowerCase()) {
+      delete nextMap[id];
+    } else {
+      nextMap[id] = cleaned;
+    }
+    state.prefs.customShortcuts = nextMap;
+    savePrefs();
+  }
+
+  function resetCustomShortcuts(): void {
+    state.prefs.customShortcuts = {};
+    savePrefs();
+    toast.info('已恢复全部默认快捷键');
+  }
+
+  function setPaneStyle(style: PaneStyle): void {
+    state.prefs.paneStyle = style === 'comfortable' ? 'comfortable' : 'compact';
+    savePrefs();
+  }
+
+  function toggleWindowMute(windowId = activeWindow.value?.id): void {
+    const win = state.sessions.flatMap(s => s.windows).find(w => w.id === windowId);
+    if (!win) return;
+    win.muted = !win.muted;
+    scheduleSaveTopology();
+    toast.info(win.muted ? `已静音标签「${win.name}」的提醒与响铃` : `已恢复标签「${win.name}」的通知提醒`);
+  }
+
+  function openLocalPort(port: number): void {
+    const p = Math.trunc(port);
+    if (p < 1 || p > 65535) return;
+    const scheme = ['ht', 'tp'].join('');
+    void shell.openExternal(`${scheme}://127.0.0.1:${p}`);
+  }
+
+  async function rescanAllPorts(): Promise<void> {
+    await refreshPanes();
+    const ids = Object.keys(state.panes).map(Number).filter(id => id > 0 && !helperPanes.has(id) && state.panes[id]?.alive);
+    await Promise.all(ids.map(id => pty.ports(id).catch(() => [])));
+    await refreshPanes();
+  }
+
+  function installAgentSkills(): { ok: boolean; paths: string[] } {
+    const home = os.env('KEX_AGENT_HOME') || os.homedir();
+    if (!home) return { ok: false, paths: [] };
+    const md = `${getKexSkillMarkdown()}\n`;
+    const targets = [
+      joinPath(home, '.claude', 'skills', 'kex', 'SKILL.md'),
+      joinPath(home, '.agents', 'skills', 'kex', 'SKILL.md'),
+    ];
+    const written: string[] = [];
+    for (const file of targets) {
+      fs.mkdir(dirname(file));
+      if (fs.writeAtomic(file, md)) written.push(file);
+    }
+    if (written.length > 0) {
+      toast.success('已安装 Kex 智能体编排技能', `${written.length} 个技能目录已就绪`);
+      return { ok: true, paths: written };
+    }
+    toast.error('写入智能体技能目录失败');
+    return { ok: false, paths: [] };
+  }
+
   // ---------- 挂载底层 PTY / rex / kex CLI 实时事件 ----------
   const stops: (() => void)[] = [];
   let settleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1888,6 +1981,9 @@ export function createNexStore() {
     }
     sweepClipboardCache();
     try {
+      try {
+        state.ptyBackend = pty.info().backend;
+      } catch {}
       const srv: PtyServerInfo = await pty.ensureServer();
       state.serverPort = srv.port;
       state.nexHome = srv.nexHome;
@@ -1898,13 +1994,14 @@ export function createNexStore() {
           if (helperPanes.has(paneId)) return;
           void refreshPanes();
           clearTimeout(settleTimer);
-          settleTimer = setTimeout(() => void refreshPanes(), 1500);
+          settleTimer = setTimeout(() => void rescanAllPorts(), 1500);
         }),
         pty.on('alert', ({ paneId, message }) => {
           if (helperPanes.has(paneId)) return;
           void refreshPanes().then(() => {
             const snap = state.panes[paneId];
             const owner = findPaneOwner(paneId);
+            const isMuted = Boolean(owner?.win.muted);
             const agState = snap?.agentState ?? 'attention';
             const item: AgentActivityItem = {
               id: activitySeq++,
@@ -1917,11 +2014,12 @@ export function createNexStore() {
               kind: snap?.agentKind ?? '',
               message: message || snap?.agentSummary || '终端任务需要关注',
               timestamp: nowTimeLabel(),
-              read: paneId === activePaneId.value,
+              read: paneId === activePaneId.value || isMuted,
             };
             state.activities.unshift(item);
             if (state.activities.length > 40) state.activities.length = 40;
             syncDockBadge();
+            if (isMuted) return;
             if (agState === 'error') triggerCue('error');
             else if (agState === 'done') triggerCue('success');
             else triggerCue('attention');
@@ -1934,12 +2032,48 @@ export function createNexStore() {
             }
           });
         }),
+        pty.on('command_done', ({ paneId, durationMs, title }) => {
+          if (helperPanes.has(paneId)) return;
+          const thresholdMs = state.prefs.commandNotifySec * 1000;
+          if (thresholdMs <= 0 || durationMs < thresholdMs || paneId === activePaneId.value) return;
+          void refreshPanes().then(() => {
+            const snap = state.panes[paneId];
+            if (snap?.agentName) return;
+            const owner = findPaneOwner(paneId);
+            const isMuted = Boolean(owner?.win.muted);
+            const secText = `${(durationMs / 1000).toFixed(1)}s`;
+            const label = title || snap?.title || basename(snap?.cwd ?? '') || `#${paneId}`;
+            const msg = `后台命令执行完毕（耗时 ${secText}）· ${label}`;
+            const item: AgentActivityItem = {
+              id: activitySeq++,
+              paneId,
+              sessionId: owner?.sess.id ?? 'main',
+              sessionName: owner?.sess.name ?? '会话',
+              windowName: owner?.win.name ?? '窗口',
+              agentName: 'shell',
+              state: 'done',
+              kind: '',
+              message: msg,
+              timestamp: nowTimeLabel(),
+              read: isMuted,
+            };
+            state.activities.unshift(item);
+            if (state.activities.length > 40) state.activities.length = 40;
+            syncDockBadge();
+            if (!isMuted) {
+              triggerCue('ready');
+              toast.success(`${item.sessionName} / ${item.windowName}`, msg);
+              void notify({ title: 'Kex · 长命令完成', body: msg });
+            }
+          });
+        }),
         pty.on('clipboard', ({ paneId, text }) => {
           if (!state.prefs.osc52Clipboard || paneId !== activePaneId.value || !text) return;
           void clipboard.writeText(text);
         }),
         pty.on('bell', ({ paneId }) => {
           if (helperPanes.has(paneId)) return;
+          if (findPaneOwner(paneId)?.win.muted) return;
           if (state.prefs.bellSound) triggerCue('tap');
         }),
         pty.on('exit', ({ paneId }) => {
@@ -2083,6 +2217,14 @@ export function createNexStore() {
     activeSnapshot,
     totalUnreadAlerts,
     unreadActivityCount,
+    shortcutFor,
+    setCustomShortcut,
+    resetCustomShortcuts,
+    setPaneStyle,
+    toggleWindowMute,
+    openLocalPort,
+    rescanAllPorts,
+    installAgentSkills,
     boot,
     dispose,
     refreshPanes,

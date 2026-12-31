@@ -8,6 +8,7 @@ const leader: readonly KeyHintEntry[] = [
   { key: '% / v', label: '向右分屏' },
   { key: '" / s', label: '向下分屏' },
   { key: 'm / d', label: '预览 Markdown / Git Diff' },
+  { key: 'i / q', label: '端口诊断 / 标签静音' },
   { key: 'c', label: '新建窗口标签' },
   { key: 'n / p', label: '切换窗口标签' },
   { key: ', / $', label: '重命名标签 / 会话' },
@@ -32,7 +33,7 @@ const resize: readonly KeyHintEntry[] = [
   <KeySequenceHud
     :open="store.state.keyMode === 'leader' && store.state.frontId === me"
     mode-label="LEADER"
-    chord="Ctrl+B"
+    :chord="store.shortcutFor('pane.leader')"
     title="分屏、窗口与模式引导"
     :hints="leader"
     @cancel="store.state.keyMode = ''"

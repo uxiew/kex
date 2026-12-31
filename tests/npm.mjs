@@ -64,7 +64,7 @@ for (const dep of readdirSync(sharedModules)) {
   }
 }
 
-const kuawPkgs = ['runtime', 'vue', 'ui', 'charts', 'updater', 'cli'];
+const kuawPkgs = ['runtime', 'native', 'vue', 'ui', 'charts', 'updater', 'cli'];
 for (const p of kuawPkgs) {
   const tgz = readdirSync(tgzDir).find(f => new RegExp(`^kuaw-${p}-\\d+\\.\\d+\\.\\d+.*\\.tgz$`).test(f));
   const dest = join(nm, '@kuaw', p);
@@ -146,7 +146,7 @@ assertGate(
   'scripts/release.mjs 在纯 npm 模式下产出安装包 + Ed25519 latest.json + .delta (< 1/3 体积) + SHA256SUMS.txt，且不污染工作区 package.json',
   relRes.status === 0 &&
     pkgBefore === pkgAfter &&
-    manifest?.version === '0.4.0' &&
+    manifest?.version === '0.5.0' &&
     manifest?.appId === 'dev.kuaw.kex' &&
     hasDelta &&
     sumsValid,

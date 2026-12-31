@@ -1,24 +1,27 @@
-// 左侧会话列表。每行只回答三件事：这是哪个会话、在哪个目录和分支、有没有事要我处理。
+// 左侧会话列表。每行只回答三件事：这是哪个会话、在哪个目录和分支（及活跃监听端口）、有没有事要我处理。
 // 会话里有多个智能体时只显示最急的那个（等我确认 > 出错 > 完成 > 进行中），点一下就过去。
 import { defineComponent } from 'vue';
-import { basename, ScrollView, Text, View } from '@kuaw/vue';
-import { ContextMenu, Sortable, Spinner, UiIcon, type UiMenuItem } from '@kuaw/ui';
+import { basename } from '@kuaw/native';
+import { ScrollView, Text, View } from '@kuaw/vue';
+import { ContextMenu, Sortable, Spinner, Tag, UiIcon, type UiMenuItem } from '@kuaw/ui';
 import { agentPriorityRank, collectSessionPaneIds, stateDotClass, type NexSession, type NexStore } from './store.ts';
-import { chord } from './keymap.ts';
 
 function summarize(sess: NexSession, store: NexStore) {
   const ids = collectSessionPaneIds(sess);
   let top: (typeof store.state.panes)[number] | undefined;
   let alerts = 0;
+  const portSet = new Set<number>();
   for (const id of ids) {
     const snap = store.state.panes[id];
     if (!snap) continue;
     alerts += snap.unreadAlerts;
+    for (const p of snap.ports ?? []) portSet.add(p);
     if (agentPriorityRank(snap.agentState) > agentPriorityRank(top?.agentState ?? 'idle')) top = snap;
   }
   const win = sess.windows.find(w => w.id === sess.activeWindowId) ?? sess.windows[0];
   const cur = win ? store.state.panes[win.activePaneId] : undefined;
-  return { top, alerts, cwd: cur?.cwd ?? '', branch: cur?.gitBranch ?? '', panes: ids.length, windows: sess.windows.length, paneId: win?.activePaneId ?? 0 };
+  const ports = [...portSet].sort((a, b) => a - b);
+  return { top, alerts, ports, cwd: cur?.cwd ?? '', branch: cur?.gitBranch ?? '', panes: ids.length, windows: sess.windows.length, paneId: win?.activePaneId ?? 0 };
 }
 
 export const Sidebar = defineComponent({
@@ -29,8 +32,8 @@ export const Sidebar = defineComponent({
   setup(p) {
     const menuFor = (sess: NexSession, info: ReturnType<typeof summarize>): UiMenuItem[] => [
       { id: 'rename', label: '重命名会话…', icon: 'fileCode', shortcut: 'Ctrl+B $', onSelect: () => p.store.openRenameSession(sess.id) },
-      { id: 'new-win', label: '新建标签', icon: 'plus', shortcut: chord('Mod+T'), onSelect: () => { void p.store.createWindow({ sessionId: sess.id }); } },
-      { id: 'dup', label: '在相同目录新建会话', icon: 'folder', shortcut: chord('Mod+Shift+N'), onSelect: () => { void p.store.createSession({ cwd: info.cwd }); } },
+      { id: 'new-win', label: '新建标签', icon: 'plus', shortcut: p.store.shortcutFor('window.new'), onSelect: () => { void p.store.createWindow({ sessionId: sess.id }); } },
+      { id: 'dup', label: '在相同目录新建会话', icon: 'folder', shortcut: p.store.shortcutFor('session.new'), onSelect: () => { void p.store.createSession({ cwd: info.cwd }); } },
       { id: 'reveal', label: '在文件管理器中显示', icon: 'folderOpen', onSelect: () => { if (info.paneId) void p.store.revealPaneCwd(info.paneId); } },
       { separator: true },
       { id: 'close', label: '关闭会话', icon: 'trash', danger: true, onSelect: () => { void p.store.requestCloseSession(sess.id, 'ui'); } },
@@ -58,6 +61,16 @@ export const Sidebar = defineComponent({
                   >
                     <View class="row items-center gap-6">
                       <Text class={`text-13 ${active ? 'bold text-text' : 'text-text'} ellipsis grow`}>{sess.name}</Text>
+                      {info.ports.slice(0, 2).map(port => (
+                        <View
+                          key={port}
+                          role="button"
+                          ariaLabel={`打开端口 ${port}`}
+                          onClick={(e: { stopPropagation: () => void }) => { e.stopPropagation(); p.store.openLocalPort(port); }}
+                        >
+                          <Tag tone="success" size="sm" mono label={`:${port}`} />
+                        </View>
+                      ))}
                       {st === 'working' ? <Spinner size={11} /> : null}
                       {stateDotClass(st) ? <View class={`w-7 h-7 rounded-4 ${stateDotClass(st)}`} /> : null}
                       {info.alerts > 0 ? <Text class="text-11 mono text-warning">{String(info.alerts)}</Text> : null}

@@ -1,5 +1,5 @@
 // Kex 被打开时要在哪些目录里开标签。命令行 `Kex 目录`、把文件夹拖到图标上、点 kex:// 链接，都归到这里。
-import { dirname, fs, joinPath, os, type Launch } from '@kuaw/vue';
+import { dirname, fs, joinPath, os, type Launch } from '@kuaw/native';
 
 /** 链接谁都能发，网页上一个 <a> 就行。所以只认“打开一个本机上已有的目录”，不带命令、不写文件；
  *  \\服务器\共享 这种网络路径也不认，光是去访问一下，Windows 就会把登录凭据的摘要发给对方 */

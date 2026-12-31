@@ -1,50 +1,106 @@
-// 快捷键和 Ctrl+B 前缀。主窗口和每个单独窗口各登记一份：useHotkey 只在组件所在的窗口里响。
+// 快捷键和 Ctrl+B 前缀（支持在偏好设置中动态录制重映射并即时热生效）。
+// 主窗口和每个单独窗口各登记一份：useHotkey 只在组件所在的窗口里响。
 import { useHotkey, useWindow, type KeyEvent } from '@kuaw/vue';
-import { chord } from './keymap.ts';
+import { formatRecordedChord } from './keymap.ts';
 import type { NexStore } from './store.ts';
 
 /** me：所在窗口的标签编号，主窗口是空串。返回根节点上要挂的 onKeydown（前缀键按下之后的那一下归它管） */
 export function useKexKeys(store: NexStore, me: string) {
   const st = store.state, win = useWindow();
-  const on = (c: string, fn: () => void) => useHotkey(chord(c), e => {
-    e.stopPropagation();
-    st.frontId = me; // 系统的焦点通知可能还在路上，按键在哪个窗口响的，操作就冲着哪个窗口
-    fn();
-  }, { allowInInput: true });
-  /** 面板、设置、侧边栏只有主窗口有，先把它叫到前面 */
   const inMain = (fn: () => void) => () => { if (me) store.raise(); fn(); };
 
-  on('Mod+T', () => { void store.createWindow(); });
-  on('Mod+Shift+T', inMain(() => { void store.reopenClosedWindow(); }));
-  on('Mod+Shift+N', inMain(() => { void store.createSession(); }));
-  on('Mod+Shift+U', () => { store.jumpToUrgentPane(); });
-  on('Ctrl+B', () => { st.keyMode = 'leader'; });
-  on('Mod+D', () => { void store.splitActivePane('right'); });
-  on('Mod+Shift+D', () => { void store.splitActivePane('below'); });
-  on('Mod+Shift+Enter', () => store.toggleZoom());
-  on('Mod+W', () => { void store.requestClosePane(store.activePaneId.value, 'key'); });
-  on('Mod+ArrowUp', () => store.jumpToPrompt(-1));
-  on('Mod+ArrowDown', () => store.jumpToPrompt(1));
-  on('Mod+B', inMain(() => {
-    st.prefs.sidebarOpen = !st.prefs.sidebarOpen;
-    store.savePrefs();
-  }));
-  on('Ctrl+Mod+F', () => { void (me ? win.setFullscreen() : store.toggleFullscreen()); });
-  on('Mod+K', inMain(() => { st.switcherOpen = true; }));
-  on('Mod+Shift+P', inMain(() => { st.commandOpen = true; }));
-  on('Mod+F', () => store.openFind(me));
-  on('Mod+,', inMain(() => { st.settingsOpen = true; }));
-  on('Mod+=', () => store.setFontSize(st.prefs.fontSize + 1));
-  on('Mod+-', () => store.setFontSize(st.prefs.fontSize - 1));
-  on('Mod+0', () => store.setFontSize(13));
-  on('Mod+Alt+ArrowLeft', () => store.navigateAdjacent('left'));
-  on('Mod+Alt+ArrowRight', () => store.navigateAdjacent('right'));
-  on('Mod+Alt+ArrowUp', () => store.navigateAdjacent('up'));
-  on('Mod+Alt+ArrowDown', () => store.navigateAdjacent('down'));
+  const actions = new Map<string, () => void>([
+    ['window.new', () => { void store.createWindow(); }],
+    ['window.reopen', inMain(() => { void store.reopenClosedWindow(); })],
+    ['session.new', inMain(() => { void store.createSession(); })],
+    ['pane.jumpUrgent', () => { store.jumpToUrgentPane(); }],
+    ['pane.leader', () => { st.keyMode = 'leader'; }],
+    ['pane.splitRight', () => { void store.splitActivePane('right'); }],
+    ['pane.splitDown', () => { void store.splitActivePane('below'); }],
+    ['pane.zoom', () => store.toggleZoom()],
+    ['pane.close', () => { void store.requestClosePane(store.activePaneId.value, 'key'); }],
+    ['pane.prevPrompt', () => store.jumpToPrompt(-1)],
+    ['pane.nextPrompt', () => store.jumpToPrompt(1)],
+    ['view.sidebar', inMain(() => {
+      st.prefs.sidebarOpen = !st.prefs.sidebarOpen;
+      store.savePrefs();
+    })],
+    ['view.fullscreen', () => { void (me ? win.setFullscreen() : store.toggleFullscreen()); }],
+    ['session.switcher', inMain(() => { st.switcherOpen = true; })],
+    ['view.commandPalette', inMain(() => { st.commandOpen = true; })],
+    ['view.find', () => store.openFind(me)],
+    ['view.settings', inMain(() => { st.settingsOpen = true; })],
+    ['font.zoomIn', () => store.setFontSize(st.prefs.fontSize + 1)],
+    ['font.zoomOut', () => store.setFontSize(st.prefs.fontSize - 1)],
+    ['font.zoomReset', () => store.setFontSize(13)],
+    ['pane.focusLeft', () => store.navigateAdjacent('left')],
+    ['pane.focusRight', () => store.navigateAdjacent('right')],
+    ['pane.focusUp', () => store.navigateAdjacent('up')],
+    ['pane.focusDown', () => store.navigateAdjacent('down')],
+    ['view.diagnostics', inMain(() => { st.diagnosticsOpen = true; })],
+    ['tab.mute', () => { store.toggleWindowMute(); }],
+  ]);
+
+  const initialChords = new Map<string, string>();
+  for (const [id, fn] of actions) {
+    const initial = store.shortcutFor(id);
+    initialChords.set(id, initial);
+    if (!initial || initial.includes(' ')) continue;
+    useHotkey(
+      initial,
+      e => {
+        e.stopPropagation();
+        st.frontId = me;
+        fn();
+      },
+      {
+        allowInInput: true,
+        enabled: () => store.shortcutFor(id).toLowerCase() === initial.toLowerCase(),
+      },
+    );
+  }
+
+  // 当前焦点在无输入节点的原生预览分屏（Markdown / Git Diff / Image）时，EV_KEY 无冒泡目标节点（id=0），
+  // 由窗口级 useHotkey 兜底接管 Ctrl+B 前缀后续按键与 resize 连续调尺寸按键。
+  const alpha = 'abcdefghijklmnopqrstuvwxyz'.split('');
+  const modalFollowerKeys: readonly string[] = [
+    ...alpha,
+    ...alpha.map(ch => `Shift+${ch}`),
+    ...'0123456789'.split(''),
+    '%', '"', ',', '$', '=', '-', '[', ']', ';', '\'', '/', '.', '`',
+    'Escape', 'Enter', 'Space', 'Backspace', 'Tab',
+    'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+  ];
+  useHotkey(
+    modalFollowerKeys,
+    e => onKeydown(e),
+    {
+      allowInInput: true,
+      enabled: () => st.keyMode !== '' && st.frontId === me,
+    },
+  );
 
   function onKeydown(e: KeyEvent): void {
     const mode = st.keyMode;
-    if (!mode || st.frontId !== me) return;
+    if (!mode) {
+      // 运行期刚刚在偏好设置里录制修改过的快捷键在此即时命中
+      if (!st.settingsOpen) {
+        const pressed = formatRecordedChord(e);
+        if (pressed) {
+          for (const [id, fn] of actions) {
+            const cur = store.shortcutFor(id);
+            if (cur.toLowerCase() !== (initialChords.get(id) ?? '').toLowerCase() && cur.toLowerCase() === pressed.toLowerCase()) {
+              e.stopPropagation();
+              st.frontId = me;
+              fn();
+              return;
+            }
+          }
+        }
+      }
+      return;
+    }
+    if (st.frontId !== me) return;
     e.stopPropagation();
     const k = e.key, low = k.toLowerCase();
 
@@ -62,6 +118,8 @@ export function useKexKeys(store: NexStore, me: string) {
       else if (low === 'u') store.jumpToUrgentPane();
       else if (low === 'm') void store.openWorkspaceReadmePreview();
       else if (low === 'd') void store.openDiffPreviewPane();
+      else if (low === 'i') { if (me) store.raise(); st.diagnosticsOpen = true; }
+      else if (low === 'q') store.toggleWindowMute();
       else if (k === ',') { if (me) store.raise(); store.openRenameWindow(store.activeWindow.value?.id); }
       else if (k === '$') { if (me) store.raise(); store.openRenameSession(store.activeSession.value?.id); }
       else if (k === 'ArrowLeft' || low === 'h') store.navigateAdjacent('left');

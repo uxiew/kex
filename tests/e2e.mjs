@@ -300,10 +300,12 @@ await buildHost();
   );
 
   // 2.5 v0.3.0 日常高频工作流端到端门禁：内联重命名、忙进程双击 Mod+W 防误关、Mod+Shift+T 撤销关闭标签、Mod+Shift+U 跳至待处理智能体与 kex skill
+  const agentHome3 = join(workDir, 'agent-home-3');
   const env3 = {
     KUAW_NEX_HOME: join(workDir, 'kex-home-3'),
     KUAW_DATA_DIR: join(workDir, 'kex-data-3'),
     KUAW_KEYCHAIN_DIR: join(workDir, 'kex-kc-3'),
+    KEX_AGENT_HOME: agentHome3,
     ZDOTDIR: workDir,
     HISTFILE: '/dev/null',
   };
@@ -368,15 +370,58 @@ await buildHost();
     uiPreview.some(s => s.includes('GIT DIFF')) &&
     uiPreview.some(s => s.includes('HEAD 提交'));
 
+  // v0.5.0 监听端口发现、运行时诊断抽屉 (Ctrl+B I)、Comfortable 窗格形态切换与 Coding Agents 技能一键安装
+  const portSrvCmd = `${process.execPath} --input-type=module -e "import net from 'node:net';const s=net.createServer();s.listen(0,'127.0.0.1',()=>{console.log('KEX_PORT:'+s.address().port);setInterval(()=>{},900000);});"`;
+  const pSrv = Number((cli3('run', '--split', 'right', '--no-focus', '--title', 'dev-srv', '--', portSrvCmd).stdout || '').trim());
+  let livePort = 0;
+  for (let i = 0; i < 60 && !livePort; i++) {
+    await h3.cmd('wait 40');
+    const cap = cli3('capture', '--pane', String(pSrv)).stdout || '';
+    const m = /KEX_PORT:(\d+)/.exec(cap);
+    if (m) livePort = Number(m[1]);
+  }
+  const portsQuiet = (cli3('ports', '--pane', String(pSrv), '-q').stdout || '').trim();
+  await h3.cmd('key Mod+Shift+P');
+  await h3.cmd('wait 120');
+  await h3.cmd('type Install Kex Agent Skill');
+  await h3.cmd('wait 100');
+  await h3.cmd('key Enter');
+  await h3.cmd('wait 320');
+  const claudeSkillFile = join(agentHome3, '.claude/skills/kex/SKILL.md');
+  const agentsSkillFile = join(agentHome3, '.agents/skills/kex/SKILL.md');
+  const skillsInstalledOk = existsSync(claudeSkillFile) && existsSync(agentsSkillFile) &&
+    readFileSync(claudeSkillFile, 'utf8').includes('kex ports');
+
+  await h3.cmd('key Mod+Shift+P');
+  await h3.cmd('wait 120');
+  await h3.cmd('type Toggle Pane Style');
+  await h3.cmd('wait 100');
+  await h3.cmd('key Enter');
+  await h3.cmd('wait 320');
+
+  await h3.cmd('key Ctrl+b');
+  await h3.cmd('wait 80');
+  await h3.cmd('key i');
+  for (let i = 0; i < 50 && !(await h3.text()).some(s => s.includes(`:${livePort}`)); i++) {
+    await h3.cmd('wait 60');
+  }
+  const uiDiag = await h3.text();
+  const v05Ok = livePort > 0 && portsQuiet.includes(String(livePort)) && skillsInstalledOk &&
+    uiDiag.some(s => s.includes('v0.5.0')) &&
+    uiDiag.some(s => s.includes('Comfortable')) &&
+    uiDiag.some(s => s.includes(`:${livePort}`));
+  await h3.cmd('key Escape');
+  await h3.cmd('wait 120');
+
   const dump3 = await h3.cmd('dump');
   await h3.quit();
 
   assertGate(
-    'Kex v0.4.0 高频工作流与原生混排预览（ASan + UBSan）：内联重命名、防误关、Mod+Shift+T、Mod+Shift+U、kex skill 与 kex preview/diff',
+    'Kex v0.5.0 高频工作流、原生混排预览、实时端口诊断与技能安装（ASan + UBSan）：重命名、防误关、撤销恢复、kex preview/diff、kex ports、Ctrl+B I 诊断抽屉与一键装技能全通过',
     skillOut.includes('kex-terminal-orchestration') &&
-      renamedOk && survivedFirstClose && warnShown && closedOnSecond && reopenedOk && focusAfterJump && previewOk &&
+      renamedOk && survivedFirstClose && warnShown && closedOnSecond && reopenedOk && focusAfterJump && previewOk && v05Ok &&
       dump3.rejects === 0 && h3.err === '',
-    { skillOk: skillOut.includes('kex-terminal-orchestration'), renamedOk, survivedFirstClose, warnShown, closedOnSecond, reopenedOk, focusAfterJump, previewOk, rejects: dump3.rejects, err: h3.err },
+    { skillOk: skillOut.includes('kex-terminal-orchestration'), renamedOk, survivedFirstClose, warnShown, closedOnSecond, reopenedOk, focusAfterJump, previewOk, livePort, portsQuiet, skillsInstalledOk, v05Ok, uiDiagSample: uiDiag.slice(-25), rejects: dump3.rejects, err: h3.err },
   );
 }
 

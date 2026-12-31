@@ -1,5 +1,5 @@
 // 终端语义链接解析器（支持安全外链、file: URI、相对/绝对文件:行:列、编译器 path(line,col) 与 Git diff a/ b/ 路径解析，严防 Windows UNC 凭据泄漏）：
-import { dirname, fs, joinPath, normalizePath, os, shell } from '@kuaw/vue';
+import { dirname, fs, joinPath, normalizePath, os, shell } from '@kuaw/native';
 
 export type LinkEditorMode = 'auto' | 'preview' | 'split' | 'cursor' | 'code' | 'zed' | 'system';
 
@@ -16,11 +16,11 @@ export type ParsedTerminalLink =
 const KEX_SKILL_MARKDOWN = [
   '---',
   'name: kex-terminal-orchestration',
-  'description: Orchestrate split panes, background tasks, interactive CLIs, and agent status badges inside Kex via the local authenticated kex / rex CLI.',
+  'description: Orchestrate split panes, background tasks, interactive CLIs, dev-server ports, and agent status badges inside Kex via the local authenticated kex / rex CLI.',
   '---',
   '# Kex Multi-Agent Terminal Orchestration',
   '',
-  '- Inspect current pane and workspace: `kex whoami` and `kex ls` (`-q` for pane IDs only).',
+  '- Inspect current pane, workspace, and listening TCP ports: `kex whoami`, `kex ls` (`-q` for pane IDs only), and `kex ports [--pane <id>] [-q]`.',
   '- Spawn split panes or tabs: `kex run --split <right|below|window|session> --title <label> [-d] -- <cmd>`.',
   '- Drive interactive processes: `kex send --pane <id> --submit "<cmd>"` or `kex send-key --pane <id> <Enter|Ctrl+C|Escape>`.',
   '- Wait and read output cleanly: `kex wait --pane <id> --pattern "<text>" --idle-ms 200 --timeout-ms 10000` then `kex capture --pane <id> --trim --scrollback`.',

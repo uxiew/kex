@@ -1,5 +1,5 @@
 // 重启后哪些程序要接着跑、用什么命令。只放行认得的程序：随便什么都重跑的话，rm、git push 会被执行第二遍。
-import { basename, fs, joinPath, os, type PtyForeground } from '@kuaw/vue';
+import { basename, fs, joinPath, os, type PtyForeground } from '@kuaw/native';
 
 export interface ResumePlan {
   /** 要敲的命令，一个元素是一个参数 */

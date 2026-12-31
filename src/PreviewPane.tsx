@@ -3,9 +3,9 @@
 // - 支持 Git Diff 双模实时对比（未提交工作区变更 vs HEAD 最近一次提交，点击任意变更行直达编辑器对应行号）；
 // - 支持带行号源码着色与剪贴板/本地截图查看，并在磁盘文件修改后自动热重载。
 import { computed, defineComponent, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
+import { basename, clipboard, dirname, extname, fs, joinPath } from '@kuaw/native';
 import {
-  basename, clipboard, dirname, extname, fs, highlightMatches, Image, Input, joinPath,
-  RichText, ScrollView, Text, View,
+  highlightMatches, Image, Input, RichText, ScrollView, Text, View,
 } from '@kuaw/vue';
 import { Badge, ContextMenu, Empty, SegmentedControl, UiButton, UiIcon, useToast, type UiMenuItem } from '@kuaw/ui';
 import { chord } from './keymap.ts';
