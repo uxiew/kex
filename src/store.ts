@@ -1,12 +1,11 @@
 // Nex 工作台核心响应式状态与 PTY / rex / kex CLI 协调中心（对标 Rex 1.0.2 & Nex 0.4.0）：
-// - 三级拓扑：Session（会话工作区）-> Window（顶部窗口标签）-> Block/Pane（递归二分分屏树 LayoutNode）；
-// - 会话与分屏拓扑持久化恢复：原子落盘并在重启时按开关还原全部会话、窗口标签、分屏比例与工作目录，支持 Mod+Shift+T 撤销关闭标签；
-// - 多模态剪贴板截图落盘粘贴、libghostty-vt 多行/括号逃逸安全粘贴门禁、语义 文件:行:列 点击直达编辑器、Rex 双击防误关门禁；
-// - 完整响应 meta / alert / clipboard (OSC 52) / bell / exit / cli_spawn / cli_action / cli_close 事件。
+// - 三级拓扑：Session（会话工作区）-> Window（顶部窗口标签）-> Block/Pane（终端 PTY 与原生非 PTY 预览窗格混排递归二分分屏树）；
+// - 会话与分屏拓扑持久化恢复：原子落盘并在重启时按开关还原全部会话、窗口标签、分屏比例、预览窗格与工作目录，支持 Mod+Shift+T 撤销关闭标签；
+// - 原生零 WebView 混排预览（Markdown / Git Diff 工作区与 HEAD 双模对比 / 语法着色代码 / 截图查看）、剪贴板截图落盘粘贴、多行粘贴门禁、语义路径直达与忙进程防误关。
 import { computed, reactive, watch } from 'vue';
 import {
-  APP_ICON_VARIANTS, basename, clipboard, createStorage, dirname, fs, generateAppIconPngUri,
-  getWindowState, joinPath, notify, os, playSoundCue, pty, requestUserAttention, setAppBadge, setAppIcon,
+  APP_ICON_VARIANTS, basename, clipboard, createStorage, dirname, extname, fs, generateAppIconPngUri,
+  getWindowState, joinPath, notify, openFileDialog, os, playSoundCue, pty, requestUserAttention, setAppBadge, setAppIcon,
   setMotionProfile, setWindowAlwaysOnTop, setWindowMinSize, setWindowTitle, setWindowTitlebar,
   shell, showWindow, toggleWindowFullscreen,
   type AgentBlockKind, type AgentState, type AppIconVariantId, type MotionProfile,
@@ -18,17 +17,31 @@ import {
   adjustNearestSplitRatio, collectPaneIds, equalizeSplits, findAdjacentPane, hasPaneId,
   hydrateLayoutBlueprint, makeLeaf, removeLeaf, serializeLayoutBlueprint, splitLeafSide,
   swapLeaves, updateSplitRatio,
-  type LayoutBlueprint, type LayoutNode, type NavDirection, type SplitDirection, type SplitSide,
+  type LayoutBlueprint, type LayoutNode, type NavDirection, type PreviewLeafSeed, type SplitDirection, type SplitSide,
 } from './layout.ts';
 import {
   detectPreferredCliEditor, formatEditorLocationArg, parseTerminalLink,
   type LinkEditorMode,
 } from './links.ts';
+import { detectArtifactKind } from './preview.ts';
 import { isShellProgram, planResume, toShellLine, type ResumePlan } from './resume.ts';
 import { useKexUpdater } from './update.ts';
 import { applyNexTheme, BUILTIN_THEMES, parseExternalTheme, type NexTheme } from './themes.ts';
 
 export type CloseConfirmPolicy = 'automatic' | 'always' | 'never';
+
+export interface PreviewPaneMeta {
+  readonly id: number;
+  mode: 'file' | 'diff';
+  target: string;
+  title: string;
+  line: number;
+  diffScope: 'worktree' | 'head';
+  content: string;
+  mtimeMs: number;
+  loading: boolean;
+  error: string;
+}
 
 export interface NexWindow {
   id: string;
@@ -172,6 +185,7 @@ let sessionSeq = 1;
 let windowSeq = 1;
 let activitySeq = 1;
 let clipImgSeq = 1;
+let previewSeq = 1;
 
 function nowTimeLabel(): string {
   const d = new Date();
@@ -193,7 +207,6 @@ export function shellQuotePath(raw: string): string {
   return /^[A-Za-z0-9_./:@+-]+$/.test(raw) ? raw : `'${raw.replace(/'/g, "'\\''")}'`;
 }
 
-/** 需要人看一眼的状态才给圆点；空闲和进行中返回空串（进行中用转圈表示） */
 export function stateDotClass(st: AgentState): string {
   if (st === 'blocked' || st === 'attention') return 'bg-warning';
   if (st === 'error') return 'bg-danger';
@@ -220,6 +233,7 @@ export function createNexStore() {
   const toast = useToast();
   const closedWindows: ClosedWindowRecord[] = [];
   const helperPanes = new Set<number>();
+  const autoCloseHelpers = new Set<number>();
   let armedCloseKey = '';
   let armedCloseUntil = 0;
   let lastFindPaneId = 0;
@@ -233,6 +247,7 @@ export function createNexStore() {
     sessions: [] as NexSession[],
     activeSessionId: '',
     panes: {} as Record<number, PtyPaneMeta>,
+    previews: {} as Record<number, PreviewPaneMeta>,
     activities: [] as AgentActivityItem[],
     prefs,
     previewThemeId: '' as string,
@@ -272,19 +287,17 @@ export function createNexStore() {
     state.sessions.find(s => s.id === state.activeSessionId) ?? state.sessions[0],
   );
 
-  /** 主窗口里显示的标签。这个会话的标签全搬出去了，就是 undefined */
   const mainTab = computed<NexWindow | undefined>(() => {
     const inside = activeSession.value?.windows.filter(w => !w.away) ?? [];
     return inside.find(w => w.id === activeSession.value?.activeWindowId) ?? inside[0];
   });
-  /** 搬到单独窗口里的标签，所有会话的都在这儿 */
+
   const awayTabs = computed<NexWindow[]>(() => state.sessions.flatMap(s => s.windows.filter(w => w.away)));
 
-  /** 键盘所在的标签：分屏、关窗格、调字号这些操作都冲着它来 */
   const activeWindow = computed<NexWindow | undefined>(() => awayTabs.value.find(w => w.id === state.frontId) ?? mainTab.value);
 
   const activePaneId = computed<number>(() => activeWindow.value?.activePaneId ?? 0);
-  const activeSnapshot = computed<PtyPaneMeta | undefined>(() => state.panes[activePaneId.value]);
+  const activeSnapshot = computed<PtyPaneMeta | undefined>(() => (activePaneId.value > 0 ? state.panes[activePaneId.value] : undefined));
 
   const totalUnreadAlerts = computed<number>(() => {
     let sum = 0;
@@ -295,6 +308,21 @@ export function createNexStore() {
   const unreadActivityCount = computed<number>(() =>
     state.activities.reduce((acc, a) => acc + (a.read ? 0 : 1), 0),
   );
+
+  function activeWorkingDirectory(): string {
+    const id = activePaneId.value;
+    if (id > 0) return state.panes[id]?.cwd || os.cwd();
+    if (id < 0) {
+      const pv = state.previews[id];
+      if (pv) return pv.mode === 'diff' ? pv.target : dirname(pv.target);
+    }
+    const win = activeWindow.value;
+    if (win) {
+      const firstPty = collectPaneIds(win.root).find(p => p > 0);
+      if (firstPty && state.panes[firstPty]?.cwd) return state.panes[firstPty]!.cwd;
+    }
+    return os.cwd();
+  }
 
   function savePrefs(): void {
     storage.set('prefs', { ...state.prefs, customThemes: [...state.prefs.customThemes] });
@@ -308,11 +336,10 @@ export function createNexStore() {
 
   watch([totalUnreadAlerts, unreadActivityCount, () => state.prefs.dockBadgeEnabled], syncDockBadge);
 
-  // 查找栏打开期间切换焦点窗格或窗口标签：自动清理旧窗格高亮并在新焦点窗格同步执行检索
   watch(activePaneId, (nextId, prevId) => {
     if (!state.findOpen) return;
-    if (prevId && prevId !== nextId) void pty.find(prevId, '', 0).catch(() => {});
-    if (nextId) void runFind(state.findQuery, 0);
+    if (prevId > 0 && prevId !== nextId) void pty.find(prevId, '', 0).catch(() => {});
+    if (nextId > 0) void runFind(state.findQuery, 0);
   });
 
   function triggerCue(cue: SystemSoundCue): void {
@@ -349,11 +376,28 @@ export function createNexStore() {
   let topoTimer: ReturnType<typeof setTimeout> | undefined;
 
   function snapshotWindowBlueprint(win: NexWindow): LayoutBlueprint {
-    return serializeLayoutBlueprint(win.root, pid => ({
-      cwd: resumes.get(pid)?.cwd || state.panes[pid]?.cwd || os.cwd(),
-      title: state.panes[pid]?.title || win.name,
-      run: resumes.get(pid)?.argv,
-    }));
+    return serializeLayoutBlueprint(win.root, pid => {
+      if (pid < 0) {
+        const pv = state.previews[pid];
+        if (pv) {
+          return {
+            cwd: pv.mode === 'diff' ? pv.target : dirname(pv.target),
+            title: pv.title,
+            preview: {
+              mode: pv.mode,
+              target: pv.target,
+              line: pv.line || undefined,
+              diffScope: pv.mode === 'diff' ? pv.diffScope : undefined,
+            },
+          };
+        }
+      }
+      return {
+        cwd: resumes.get(pid)?.cwd || state.panes[pid]?.cwd || os.cwd(),
+        title: state.panes[pid]?.title || win.name,
+        run: resumes.get(pid)?.argv,
+      };
+    });
   }
 
   function recordClosedWindow(sess: NexSession, win: NexWindow): void {
@@ -405,7 +449,6 @@ export function createNexStore() {
   // ---------- 重启后接着跑程序 ----------
   const resumes = new Map<number, ResumePlan>(), leaving = new Map<number, ReturnType<typeof setTimeout>>();
 
-  /** 更新这个窗格重启后要接着跑的命令，返回要不要存盘 */
   function trackResume(m: PtyPaneMeta): boolean {
     const plan = state.prefs.resumePrograms ? planResume(m.foreground, state.prefs.resumeExtra) : null, old = resumes.get(m.id);
     if (plan) {
@@ -415,7 +458,6 @@ export function createNexStore() {
       resumes.set(m.id, plan);
       return true;
     }
-    // 程序退出后等 2 秒才忘掉它：关机、注销时系统会先结束里面的程序再轮到 Kex，立刻忘掉就什么都恢复不了
     if (old && !leaving.has(m.id)) leaving.set(m.id, setTimeout(() => { forgetResume(m.id); scheduleSaveTopology(); }, 2000));
     return false;
   }
@@ -504,7 +546,6 @@ export function createNexStore() {
   }
 
   let metaRun: Promise<void> | undefined, metaNext: Promise<void> | undefined;
-  /** 重新取全部窗格的标题、目录和智能体状态。屏幕内容由 <Terminal> 自己画，不经过这里。正在取的时候又来要，就排到下一轮，保证拿到的是新的 */
   function refreshPanes(): Promise<void> {
     if (metaRun) return metaNext ??= metaRun.then(() => { metaNext = undefined; return refreshPanes(); });
     return metaRun = pty.list().then(list => {
@@ -514,12 +555,16 @@ export function createNexStore() {
         changed = trackResume(m) || state.panes[m.id]?.cwd !== m.cwd || changed;
         state.panes[m.id] = m;
       }
-      if (changed) scheduleSaveTopology(); // 不能等退出时再存：崩溃、断电都没有机会
+      if (changed) scheduleSaveTopology();
       if (mainTab.value) void setWindowTitle(tabTitle(mainTab.value));
     }).catch(() => {}).finally(() => { metaRun = undefined; });
   }
 
   function tabTitle(win: NexWindow): string {
+    if (win.activePaneId < 0) {
+      const pv = state.previews[win.activePaneId];
+      return pv ? `${pv.title} — Kex` : 'Kex';
+    }
     const cur = state.panes[win.activePaneId];
     return cur ? `${cur.title || basename(cur.cwd) || cur.cwd}${cur.gitBranch ? ` (${cur.gitBranch})` : ''} — Kex` : 'Kex';
   }
@@ -541,7 +586,7 @@ export function createNexStore() {
     const owner = findPaneOwner(paneId);
     if (!owner) return;
     const { sess, win } = owner;
-    if (!win.away) { // 搬出去的标签在自己的窗口里，主窗口接着显示原来那个
+    if (!win.away) {
       state.activeSessionId = sess.id;
       sess.activeWindowId = win.id;
     }
@@ -549,12 +594,14 @@ export function createNexStore() {
     if (win.zoomedPaneId && win.zoomedPaneId !== paneId) {
       win.zoomedPaneId = null;
     }
-    const snap = state.panes[paneId];
-    if (snap && snap.unreadAlerts > 0) {
-      void pty.clearAlerts(paneId).then(() => refreshPanes());
-    }
-    for (const act of state.activities) {
-      if (act.paneId === paneId) act.read = true;
+    if (paneId > 0) {
+      const snap = state.panes[paneId];
+      if (snap && snap.unreadAlerts > 0) {
+        void pty.clearAlerts(paneId).then(() => refreshPanes());
+      }
+      for (const act of state.activities) {
+        if (act.paneId === paneId) act.read = true;
+      }
     }
     void refreshPanes();
     scheduleSaveTopology();
@@ -583,14 +630,13 @@ export function createNexStore() {
     raise(findPaneOwner(paneId)?.win);
   }
 
-  /** 一键跳至最需要人工介入的后台智能体或未读提醒窗格（blocked > attention > error > done > unreadAlerts） */
   function jumpToUrgentPane(): boolean {
     let bestId = 0;
     let bestScore = 0;
     for (const sess of state.sessions) {
       for (const win of sess.windows) {
         for (const pid of collectPaneIds(win.root)) {
-          if (pid === activePaneId.value) continue;
+          if (pid <= 0 || pid === activePaneId.value) continue;
           const snap = state.panes[pid];
           if (!snap) continue;
           const rank = agentPriorityRank(snap.agentState);
@@ -614,7 +660,6 @@ export function createNexStore() {
     return true;
   }
 
-  /** 在这些目录里各开一个标签，见 open.ts */
   async function openPlaces({ dirs, bad }: { dirs: readonly string[]; bad: readonly string[] }): Promise<void> {
     for (const d of dirs) await createWindow({ cwd: d, name: basename(d) || d });
     if (bad.length) toast.error('打不开', bad.join('\n'));
@@ -684,7 +729,7 @@ export function createNexStore() {
       if (win) {
         win.name = cleaned;
         for (const pid of collectPaneIds(win.root)) {
-          void pty.setMeta(pid, { windowId: win.id, title: cleaned }).catch(() => {});
+          if (pid > 0) void pty.setMeta(pid, { windowId: win.id, title: cleaned }).catch(() => {});
         }
         scheduleSaveTopology();
         return;
@@ -712,11 +757,271 @@ export function createNexStore() {
     else renameWindow(target.id, nextName);
   }
 
+  // ---------- 原生非 PTY 混排预览窗格（Markdown / Git Diff / 源码 / 图像） ----------
+  async function runSilentCapture(cmd: string, cwd: string): Promise<string> {
+    let helperId = 0;
+    try {
+      const m = await pty.spawn({
+        cols: 480,
+        rows: 60,
+        scrollback: 12000,
+        cwd: cwd && fs.stat(cwd)?.isDirectory ? cwd : os.cwd(),
+        shell: os.platform() === 'windows' ? undefined : '/bin/sh',
+        cmd,
+      });
+      helperId = m.id;
+      helperPanes.add(helperId);
+      await new Promise<void>(resolve => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          off();
+          clearTimeout(timer);
+          resolve();
+        };
+        const off = pty.on('exit', ev => {
+          if (ev.paneId === helperId) finish();
+        });
+        const timer = setTimeout(finish, 4500);
+        void pty.list().then(list => {
+          const item = list.find(x => x.id === helperId);
+          if (!item || !item.alive) finish();
+        }).catch(() => {});
+      });
+      return await pty.capture(helperId, { scrollback: true, trim: true }).catch(() => '');
+    } catch {
+      return '';
+    } finally {
+      if (helperId) {
+        helperPanes.delete(helperId);
+        await pty.close(helperId).catch(() => {});
+      }
+    }
+  }
+
+  async function resolveGitRoot(dirOrFile: string): Promise<string> {
+    const st = fs.stat(dirOrFile);
+    let cur = st?.isDirectory ? dirOrFile : dirname(dirOrFile);
+    for (let depth = 0; depth < 12 && cur; depth++) {
+      if (fs.exists(joinPath(cur, '.git'))) return cur;
+      const parent = dirname(cur);
+      if (!parent || parent === cur) break;
+      cur = parent;
+    }
+    return st?.isDirectory ? dirOrFile : dirname(dirOrFile);
+  }
+
+  async function reloadPreviewPane(paneId: number, autoFallbackHead = false): Promise<void> {
+    const pv = state.previews[paneId];
+    if (!pv) return;
+    if (pv.mode === 'file') {
+      const st = fs.stat(pv.target);
+      if (!st || st.isDirectory) {
+        pv.error = `文件不存在或为目录：${pv.target}`;
+        pv.loading = false;
+        return;
+      }
+      pv.mtimeMs = st.mtimeMs;
+      pv.error = '';
+      if (detectArtifactKind(pv.target) === 'image') {
+        pv.content = '';
+        pv.loading = false;
+        return;
+      }
+      const txt = fs.readText(pv.target);
+      if (txt === null) {
+        pv.error = `无法读取文本文件：${pv.target}`;
+      } else {
+        pv.content = txt;
+      }
+      pv.loading = false;
+      return;
+    }
+
+    pv.loading = true;
+    pv.error = '';
+    const repoDir = await resolveGitRoot(pv.target);
+    pv.target = repoDir;
+    pv.title = `Git Diff · ${basename(repoDir) || repoDir}`;
+    if (pv.diffScope === 'worktree') {
+      const wt = await runSilentCapture('git --no-pager diff HEAD', repoDir);
+      if (!wt.trim() && autoFallbackHead) {
+        pv.diffScope = 'head';
+        pv.content = await runSilentCapture('git --no-pager show --format=medium HEAD', repoDir);
+      } else {
+        pv.content = wt;
+      }
+    } else {
+      pv.content = await runSilentCapture('git --no-pager show --format=medium HEAD', repoDir);
+    }
+    pv.loading = false;
+  }
+
+  async function allocatePreviewSeed(seed: PreviewLeafSeed): Promise<number> {
+    const id = -(previewSeq++);
+    const title = seed.mode === 'diff'
+      ? `Git Diff · ${basename(seed.target) || 'repo'}`
+      : basename(seed.target) || '预览';
+    state.previews[id] = {
+      id,
+      mode: seed.mode,
+      target: seed.target,
+      title,
+      line: seed.line ?? 0,
+      diffScope: seed.diffScope ?? 'worktree',
+      content: '',
+      mtimeMs: 0,
+      loading: true,
+      error: '',
+    };
+    await reloadPreviewPane(id, seed.mode === 'diff' && !seed.diffScope);
+    return id;
+  }
+
+  function mountPreviewIntoLayout(
+    previewId: number,
+    title: string,
+    placement: SplitSide | 'window' = 'right',
+    anchorPaneId = activePaneId.value,
+  ): void {
+    const owner = anchorPaneId ? findPaneOwner(anchorPaneId) : undefined;
+    const sess = owner?.sess ?? activeSession.value;
+    if (!sess) return;
+    if (placement === 'window') {
+      const wid = `win-${windowSeq++}`;
+      const win: NexWindow = {
+        id: wid,
+        name: title,
+        root: makeLeaf(previewId),
+        activePaneId: previewId,
+        zoomedPaneId: null,
+        createdAt: Date.now(),
+      };
+      sess.windows.push(win);
+      state.activeSessionId = sess.id;
+      sess.activeWindowId = wid;
+      saveTopologyNow();
+      return;
+    }
+    const win = owner?.win ?? activeWindow.value ?? sess.windows[0];
+    if (!win) return;
+    const anchor = hasPaneId(win.root, anchorPaneId) ? anchorPaneId : win.activePaneId;
+    win.zoomedPaneId = null;
+    win.root = splitLeafSide(win.root, anchor, previewId, placement);
+    win.activePaneId = previewId;
+    saveTopologyNow();
+  }
+
+  async function openPreviewPane(
+    rawPath: string,
+    opts?: { side?: SplitSide | 'window'; line?: number; anchorPaneId?: number },
+  ): Promise<number> {
+    const base = opts?.anchorPaneId && opts.anchorPaneId > 0
+      ? (state.panes[opts.anchorPaneId]?.cwd || activeWorkingDirectory())
+      : activeWorkingDirectory();
+    const resolved = rawPath.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(rawPath)
+      ? rawPath
+      : joinPath(base, rawPath);
+    const st = fs.stat(resolved);
+    if (!st || st.isDirectory) {
+      toast.error('无法预览该路径', resolved);
+      return 0;
+    }
+    // 若当前窗口已打开同一文件的预览窗格，直接刷新并聚焦，避免重复切分
+    const win = (opts?.anchorPaneId ? findPaneOwner(opts.anchorPaneId)?.win : undefined) ?? activeWindow.value;
+    if (win && opts?.side !== 'window') {
+      const existing = collectPaneIds(win.root).find(id => id < 0 && state.previews[id]?.mode === 'file' && state.previews[id]?.target === resolved);
+      if (existing) {
+        state.previews[existing]!.line = opts?.line ?? 0;
+        await reloadPreviewPane(existing);
+        focusPane(existing);
+        return existing;
+      }
+    }
+    const id = await allocatePreviewSeed({ mode: 'file', target: resolved, line: opts?.line });
+    mountPreviewIntoLayout(id, basename(resolved) || '预览', opts?.side ?? 'right', opts?.anchorPaneId);
+    return id;
+  }
+
+  async function openWorkspaceReadmePreview(side: SplitSide | 'window' = 'right'): Promise<number> {
+    const cwd = activeWorkingDirectory();
+    const candidates = ['README.md', 'readme.md', 'CLAUDE.md', 'AGENTS.md', 'SKILL.md', 'package.json'];
+    for (const c of candidates) {
+      const p = joinPath(cwd, c);
+      if (fs.stat(p)?.isFile) return openPreviewPane(p, { side });
+    }
+    const picked = await openFileDialog({
+      title: '选择要原生分屏预览的 Markdown、源码或图像文件',
+      extensions: ['md', 'markdown', 'ts', 'tsx', 'vue', 'js', 'mjs', 'json', 'c', 'h', 'cpp', 'rs', 'py', 'png', 'jpg', 'webp', 'diff', 'patch'],
+    });
+    return picked ? openPreviewPane(picked, { side }) : 0;
+  }
+
+  async function openDiffPreviewPane(
+    targetDir?: string,
+    opts?: { side?: SplitSide | 'window'; scope?: 'auto' | 'worktree' | 'head'; anchorPaneId?: number },
+  ): Promise<number> {
+    const dir = targetDir || (opts?.anchorPaneId && opts.anchorPaneId > 0 ? state.panes[opts.anchorPaneId]?.cwd : '') || activeWorkingDirectory();
+    const repo = await resolveGitRoot(dir);
+    const win = (opts?.anchorPaneId ? findPaneOwner(opts.anchorPaneId)?.win : undefined) ?? activeWindow.value;
+    if (win && opts?.side !== 'window') {
+      const existing = collectPaneIds(win.root).find(id => id < 0 && state.previews[id]?.mode === 'diff' && state.previews[id]?.target === repo);
+      if (existing) {
+        if (opts?.scope === 'head' || opts?.scope === 'worktree') {
+          state.previews[existing]!.diffScope = opts.scope;
+        }
+        await reloadPreviewPane(existing, opts?.scope === 'auto' || !opts?.scope);
+        focusPane(existing);
+        return existing;
+      }
+    }
+    const initialScope = opts?.scope === 'head' ? 'head' : 'worktree';
+    const id = await allocatePreviewSeed({
+      mode: 'diff',
+      target: repo,
+      diffScope: opts?.scope === 'head' ? 'head' : opts?.scope === 'worktree' ? 'worktree' : undefined,
+    });
+    if (opts?.scope === 'worktree') state.previews[id]!.diffScope = initialScope;
+    mountPreviewIntoLayout(id, state.previews[id]?.title || 'Git Diff', opts?.side ?? 'right', opts?.anchorPaneId);
+    return id;
+  }
+
+  async function setPreviewDiffScope(paneId: number, scope: 'worktree' | 'head'): Promise<void> {
+    const pv = state.previews[paneId];
+    if (!pv || pv.mode !== 'diff') return;
+    pv.diffScope = scope;
+    await reloadPreviewPane(paneId, false);
+    scheduleSaveTopology();
+  }
+
+  async function updatePreviewTarget(paneId: number, nextPath: string): Promise<void> {
+    const pv = state.previews[paneId];
+    if (!pv) return;
+    pv.mode = 'file';
+    pv.target = nextPath;
+    pv.title = basename(nextPath) || '预览';
+    pv.line = 0;
+    await reloadPreviewPane(paneId, false);
+    scheduleSaveTopology();
+  }
+
+  async function sendSnippetToAdjacentTerminal(previewPaneId: number, code: string): Promise<boolean> {
+    const owner = findPaneOwner(previewPaneId);
+    if (!owner) return false;
+    const ptyId = collectPaneIds(owner.win.root).find(id => id > 0);
+    if (!ptyId) return false;
+    await pty.write(ptyId, code, { paste: true });
+    focusPane(ptyId);
+    return true;
+  }
+
+  // ---------- 会话、窗口与分屏生命周期 ----------
   async function createSession(opts?: { name?: string; cwd?: string; cmd?: string }): Promise<NexSession | null> {
     try {
       const sid = `sess-${sessionSeq++}`;
       const wid = `win-${windowSeq++}`;
-      const defaultCwd = opts?.cwd ?? (activeSnapshot.value?.cwd || os.cwd());
+      const defaultCwd = opts?.cwd ?? activeWorkingDirectory();
       const meta = await pty.spawn({
         cols: 100,
         rows: 30,
@@ -763,7 +1068,7 @@ export function createNexStore() {
     }
     try {
       const wid = `win-${windowSeq++}`;
-      const defaultCwd = opts?.cwd ?? (activeSnapshot.value?.cwd || os.cwd());
+      const defaultCwd = opts?.cwd ?? activeWorkingDirectory();
       const meta = await pty.spawn({
         cols: 100,
         rows: 30,
@@ -798,6 +1103,28 @@ export function createNexStore() {
     }
   }
 
+  async function hydrateSeedLeaf(leaf: { cwd?: string; title?: string; run?: readonly string[]; preview?: PreviewLeafSeed }, sid: string, wid: string): Promise<number> {
+    if (leaf.preview) {
+      return allocatePreviewSeed(leaf.preview);
+    }
+    const dirOk = !!leaf.cwd && !!fs.stat(leaf.cwd)?.isDirectory;
+    const run = dirOk && state.prefs.resumePrograms && Array.isArray(leaf.run)
+      ? toShellLine(leaf.run, state.prefs.defaultShell || os.env('SHELL') || '')
+      : null;
+    const meta = await pty.spawn({
+      cols: 100,
+      rows: 30,
+      scrollback: state.prefs.scrollback,
+      cwd: dirOk ? leaf.cwd : os.cwd(),
+      shell: state.prefs.defaultShell || undefined,
+      typeAtPrompt: run ?? undefined,
+      sessionId: sid,
+      windowId: wid,
+      title: leaf.title,
+    });
+    return meta.id;
+  }
+
   async function reopenClosedWindow(): Promise<NexWindow | null> {
     const rec = closedWindows.pop();
     state.closedWindowsCount = closedWindows.length;
@@ -822,23 +1149,9 @@ export function createNexStore() {
     const wid = `win-${windowSeq++}`;
     let firstPaneId = 0;
     const root = await hydrateLayoutBlueprint(rec.tree, async leaf => {
-      const dirOk = !!leaf.cwd && !!fs.stat(leaf.cwd)?.isDirectory;
-      const run = dirOk && state.prefs.resumePrograms && Array.isArray(leaf.run)
-        ? toShellLine(leaf.run, state.prefs.defaultShell || os.env('SHELL') || '')
-        : null;
-      const meta = await pty.spawn({
-        cols: 100,
-        rows: 30,
-        scrollback: state.prefs.scrollback,
-        cwd: dirOk ? leaf.cwd : os.cwd(),
-        shell: state.prefs.defaultShell || undefined,
-        typeAtPrompt: run ?? undefined,
-        sessionId: sess!.id,
-        windowId: wid,
-        title: leaf.title,
-      });
-      if (!firstPaneId) firstPaneId = meta.id;
-      return meta.id;
+      const id = await hydrateSeedLeaf(leaf, sess!.id, wid);
+      if (!firstPaneId) firstPaneId = id;
+      return id;
     });
     if (!firstPaneId) return null;
     const win: NexWindow = {
@@ -875,13 +1188,13 @@ export function createNexStore() {
         ? 'below'
         : directionOrSide;
     const isHoriz = side === 'left' || side === 'right';
-    const baseSnap = state.panes[win.activePaneId];
+    const baseSnap = win.activePaneId > 0 ? state.panes[win.activePaneId] : undefined;
     try {
       const meta = await pty.spawn({
         cols: Math.max(24, Math.floor((baseSnap?.cols ?? 100) / (isHoriz ? 2 : 1))),
         rows: Math.max(8, Math.floor((baseSnap?.rows ?? 30) / (!isHoriz ? 2 : 1))),
         scrollback: state.prefs.scrollback,
-        cwd: opts?.cwd ?? baseSnap?.cwd ?? os.cwd(),
+        cwd: opts?.cwd ?? baseSnap?.cwd ?? activeWorkingDirectory(),
         shell: state.prefs.defaultShell || undefined,
         cmd: opts?.cmd,
         sessionId: sess.id,
@@ -903,8 +1216,11 @@ export function createNexStore() {
 
   function detachPaneFromTree(paneId: number): void {
     const owner = findPaneOwner(paneId);
-    delete state.panes[paneId];
-    forgetResume(paneId);
+    if (paneId < 0) delete state.previews[paneId];
+    else {
+      delete state.panes[paneId];
+      forgetResume(paneId);
+    }
     if (!owner) return;
     const { sess, win } = owner;
     const nextRoot = removeLeaf(win.root, paneId);
@@ -935,13 +1251,14 @@ export function createNexStore() {
     if (win.activePaneId === paneId) {
       const remaining = collectPaneIds(nextRoot);
       win.activePaneId = remaining[0] ?? 0;
-      if (win.activePaneId) void refreshPanes();
+      if (win.activePaneId > 0) void refreshPanes();
     }
     saveTopologyNow();
   }
 
   // ---------- Rex 1.0.2 风格忙进程防误关门禁 (automatic | always | never) ----------
   function busyReasonOf(paneId: number): string {
+    if (paneId <= 0) return '';
     const snap = state.panes[paneId];
     if (!snap || !snap.alive) return '';
     if (snap.agentState === 'working' || snap.agentState === 'blocked' || snap.agentState === 'attention') {
@@ -957,7 +1274,9 @@ export function createNexStore() {
   function closeGuardReason(paneIds: readonly number[]): string {
     const policy = state.prefs.confirmClose;
     if (policy === 'never') return '';
-    for (const pid of paneIds) {
+    const ptyIds = paneIds.filter(id => id > 0);
+    if (!ptyIds.length) return '';
+    for (const pid of ptyIds) {
       const r = busyReasonOf(pid);
       if (r) return r;
     }
@@ -970,7 +1289,7 @@ export function createNexStore() {
     if (owner && !removeLeaf(owner.win.root, paneId)) {
       recordClosedWindow(owner.sess, owner.win);
     }
-    await pty.close(paneId).catch(() => {});
+    if (paneId > 0) await pty.close(paneId).catch(() => {});
     detachPaneFromTree(paneId);
     if (state.sessions.length === 0) {
       await createSession();
@@ -983,7 +1302,7 @@ export function createNexStore() {
     if (!sess || !win) return;
     recordClosedWindow(sess, win);
     const ids = collectPaneIds(win.root);
-    await Promise.all(ids.map(id => pty.close(id).catch(() => {})));
+    await Promise.all(ids.filter(id => id > 0).map(id => pty.close(id).catch(() => {})));
     for (const id of ids) detachPaneFromTree(id);
     if (state.sessions.length === 0) {
       await createSession();
@@ -995,10 +1314,13 @@ export function createNexStore() {
     if (!sess) return;
     for (const win of sess.windows) recordClosedWindow(sess, win);
     const ids = collectSessionPaneIds(sess);
-    await Promise.all(ids.map(id => pty.close(id).catch(() => {})));
+    await Promise.all(ids.filter(id => id > 0).map(id => pty.close(id).catch(() => {})));
     for (const id of ids) {
-      delete state.panes[id];
-      forgetResume(id);
+      if (id < 0) delete state.previews[id];
+      else {
+        delete state.panes[id];
+        forgetResume(id);
+      }
     }
     const idx = state.sessions.findIndex(s => s.id === sessionId);
     if (idx >= 0) state.sessions.splice(idx, 1);
@@ -1013,7 +1335,7 @@ export function createNexStore() {
 
   async function requestClosePane(paneId: number, source: 'key' | 'ui' = 'ui'): Promise<void> {
     if (!paneId) return;
-    if (state.prefs.confirmClose !== 'never') await refreshPanes();
+    if (paneId > 0 && state.prefs.confirmClose !== 'never') await refreshPanes();
     const reason = closeGuardReason([paneId]);
     if (!reason) {
       armedCloseKey = '';
@@ -1136,7 +1458,7 @@ export function createNexStore() {
   }
 
   function jumpToPrompt(dir: -1 | 1): void {
-    if (activePaneId.value) void pty.scroll(activePaneId.value, 'prompt', dir);
+    if (activePaneId.value > 0) void pty.scroll(activePaneId.value, 'prompt', dir);
   }
 
   // ---------- 多模态剪贴板截图落盘粘贴、安全多行粘贴审阅与语义链接打开 ----------
@@ -1155,7 +1477,7 @@ export function createNexStore() {
   }
 
   async function handleTerminalPaste(paneId: number, rawText: string): Promise<boolean> {
-    if (!paneId) return true;
+    if (paneId <= 0) return true;
     if (!rawText) {
       const png = await pty.readClipboardImage().catch(() => null);
       if (png && png.byteLength > 0) {
@@ -1206,7 +1528,9 @@ export function createNexStore() {
     try {
       const m = await pty.spawn({ cols: 80, rows: 10, scrollback: 64, cwd, cmd });
       helperPanes.add(m.id);
+      autoCloseHelpers.add(m.id);
       setTimeout(() => {
+        autoCloseHelpers.delete(m.id);
         if (helperPanes.delete(m.id)) void pty.close(m.id).catch(() => {});
       }, 4000);
       return true;
@@ -1215,8 +1539,34 @@ export function createNexStore() {
     }
   }
 
+  async function openInConfiguredEditor(filePath: string, line = 0, col = 0): Promise<void> {
+    const mode = state.prefs.linkEditor === 'preview' ? 'auto' : state.prefs.linkEditor;
+    const editor = detectPreferredCliEditor(mode);
+    if (editor === 'system' || editor === 'preview') {
+      await shell.openPath(filePath);
+      return;
+    }
+    if (editor === 'split') {
+      const lineFlag = line > 0 ? `+${line} ` : '';
+      const qPath = shellQuotePath(filePath);
+      const cmd = os.platform() === 'windows'
+        ? `notepad ${qPath}`
+        : `\${VISUAL:-\${EDITOR:-vi}} ${lineFlag}${qPath}`;
+      await splitActivePane('right', {
+        cwd: dirname(filePath),
+        title: basename(filePath),
+        cmd,
+      });
+      return;
+    }
+    const loc = shellQuotePath(formatEditorLocationArg(filePath, line, col));
+    const cliCmd = editor === 'zed' ? `zed ${loc}` : `${editor} -g ${loc}`;
+    const ok = await spawnSilentHelper(cliCmd, dirname(filePath));
+    if (!ok) await shell.openPath(filePath);
+  }
+
   async function openTerminalLink(rawUrl: string, info?: { readonly paneId: number; readonly cwd: string }): Promise<void> {
-    const cwd = info?.cwd || (info?.paneId ? state.panes[info.paneId]?.cwd : '') || activeSnapshot.value?.cwd || os.cwd();
+    const cwd = info?.cwd || (info?.paneId && info.paneId > 0 ? state.panes[info.paneId]?.cwd : '') || activeWorkingDirectory();
     const parsed = parseTerminalLink(rawUrl, cwd);
     if (!parsed) return;
     if (parsed.kind === 'external') {
@@ -1227,33 +1577,18 @@ export function createNexStore() {
       await shell.revealItem(parsed.path);
       return;
     }
-    const editor = detectPreferredCliEditor(state.prefs.linkEditor);
-    if (editor === 'system') {
-      await shell.openPath(parsed.path);
+    const ext = extname(parsed.path).toLowerCase();
+    const naturalPreview = ['.md', '.markdown', '.mdx', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.diff', '.patch'].includes(ext);
+    if (state.prefs.linkEditor === 'preview' || (state.prefs.linkEditor === 'auto' && naturalPreview)) {
+      await openPreviewPane(parsed.path, { side: 'right', line: parsed.line, anchorPaneId: info?.paneId });
       return;
     }
-    if (editor === 'split') {
-      const lineFlag = parsed.line > 0 ? `+${parsed.line} ` : '';
-      const qPath = shellQuotePath(parsed.path);
-      const cmd = os.platform() === 'windows'
-        ? `notepad ${qPath}`
-        : `\${VISUAL:-\${EDITOR:-vi}} ${lineFlag}${qPath}`;
-      await splitActivePane('right', {
-        cwd: dirname(parsed.path),
-        title: basename(parsed.path),
-        cmd,
-      });
-      return;
-    }
-    const loc = shellQuotePath(formatEditorLocationArg(parsed.path, parsed.line, parsed.col));
-    const cliCmd = editor === 'zed' ? `zed ${loc}` : `${editor} -g ${loc}`;
-    const ok = await spawnSilentHelper(cliCmd, dirname(parsed.path));
-    if (!ok) await shell.openPath(parsed.path);
+    await openInConfiguredEditor(parsed.path, parsed.line, parsed.col);
   }
 
   // ---------- 外部文件与文件夹拖放 ----------
   async function dropFilesToPane(paneId: number, paths: readonly string[]): Promise<void> {
-    if (!paneId || paths.length === 0) return;
+    if (paneId <= 0 || paths.length === 0) return;
     focusPane(paneId);
     const quoted = paths.map(shellQuotePath).join(' ');
     await pty.write(paneId, `${quoted} `, { paste: true });
@@ -1274,25 +1609,28 @@ export function createNexStore() {
     state.findIn = windowId;
     state.findOpen = true;
     state.findAsk++;
-    if (activePaneId.value && state.findQuery.trim()) {
+    if (activePaneId.value > 0 && state.findQuery.trim()) {
       void runFind(state.findQuery, 0);
     }
   }
 
   function closeFind(): void {
     state.findOpen = false;
-    if (lastFindPaneId && lastFindPaneId !== activePaneId.value) {
+    if (lastFindPaneId > 0 && lastFindPaneId !== activePaneId.value) {
       void pty.find(lastFindPaneId, '', 0).catch(() => {});
     }
     void runFind('');
   }
 
-  /** 查找并跳过去。step：0 = 刚改了关键词，1 = 更早的一处，-1 = 更新的一处；空关键词结束查找 */
   async function runFind(query: string, step: -1 | 0 | 1 = 0): Promise<void> {
     state.findQuery = query;
     const targetId = activePaneId.value;
-    if (!targetId) return;
-    if (lastFindPaneId && lastFindPaneId !== targetId) {
+    if (targetId <= 0) {
+      state.findCount = 0;
+      state.findIndex = 0;
+      return;
+    }
+    if (lastFindPaneId > 0 && lastFindPaneId !== targetId) {
       void pty.find(lastFindPaneId, '', 0).catch(() => {});
     }
     lastFindPaneId = targetId;
@@ -1302,17 +1640,30 @@ export function createNexStore() {
   }
 
   async function copyPaneCapture(paneId: number): Promise<void> {
+    if (paneId < 0) {
+      const pv = state.previews[paneId];
+      if (pv) {
+        await clipboard.writeText(pv.content || pv.target);
+        toast.info('已复制当前预览内容');
+      }
+      return;
+    }
     const txt = await pty.capture(paneId, { scrollback: false, trim: true });
     await clipboard.writeText(txt);
     toast.info('已复制当前窗格屏幕文本');
   }
 
   async function revealPaneCwd(paneId: number): Promise<void> {
+    if (paneId < 0) {
+      const pv = state.previews[paneId];
+      if (pv) await shell.revealItem(pv.target);
+      return;
+    }
     const cwd = state.panes[paneId]?.cwd;
     if (cwd) await shell.revealItem(cwd);
   }
 
-  // ---------- Rex 4 级目标解析器 (1.完整 ID -> 2.不区分大小写名称 -> 3.1-based 序号 -> 4.ID 后缀) ----------
+  // ---------- Rex 4 级目标解析器 ----------
   function resolveSessionByTarget(target: string): NexSession | undefined {
     const t = target.trim();
     if (!t) return activeSession.value;
@@ -1337,20 +1688,31 @@ export function createNexStore() {
   function resolvePaneByTarget(target: string): number {
     const t = target.trim();
     if (!t) return activePaneId.value;
-    if (/^\d+$/.test(t)) {
+    if (/^-?\d+$/.test(t)) {
       const num = Number(t);
       if (findPaneOwner(num)) return num;
       const win = activeWindow.value;
-      if (win) {
+      if (win && num >= 1) {
         const leaves = collectPaneIds(win.root);
-        if (num >= 1 && num <= leaves.length) return leaves[num - 1]!;
+        if (num <= leaves.length) return leaves[num - 1]!;
       }
     }
     const low = t.toLowerCase();
     for (const [idStr, snap] of Object.entries(state.panes)) {
       if (snap.title.toLowerCase() === low || snap.agentName.toLowerCase() === low) return Number(idStr);
     }
+    for (const [idStr, pv] of Object.entries(state.previews)) {
+      if (pv.title.toLowerCase() === low) return Number(idStr);
+    }
     return 0;
+  }
+
+  function normalizePlacement(raw?: string): SplitSide | 'window' {
+    if (raw === 'window' || raw === 'tab') return 'window';
+    if (raw === 'left') return 'left';
+    if (raw === 'above' || raw === 'up') return 'above';
+    if (raw === 'below' || raw === 'down' || raw === 'vertical') return 'below';
+    return 'right';
   }
 
   function handleCliAction(ev: {
@@ -1363,6 +1725,23 @@ export function createNexStore() {
     delta?: number;
   }): void {
     const { action, paneId, target, name, mode, dir, delta } = ev;
+    if (action === 'preview' && target) {
+      void openPreviewPane(target, {
+        side: normalizePlacement(dir),
+        line: delta && delta > 0 ? delta : 0,
+        anchorPaneId: paneId || activePaneId.value,
+      });
+      return;
+    }
+    if (action === 'preview_diff') {
+      const scope = mode === 'head' ? 'head' : mode === 'worktree' ? 'worktree' : 'auto';
+      void openDiffPreviewPane(target || undefined, {
+        side: normalizePlacement(dir),
+        scope,
+        anchorPaneId: paneId || activePaneId.value,
+      });
+      return;
+    }
     if (action === 'focus') {
       if (target === 'left' || target === 'right' || target === 'up' || target === 'down') {
         if (paneId) focusPane(paneId);
@@ -1425,7 +1804,7 @@ export function createNexStore() {
       return;
     }
     if (action === 'rename_block') {
-      if (paneId) void refreshPanes();
+      if (paneId > 0) void refreshPanes();
       scheduleSaveTopology();
       return;
     }
@@ -1440,7 +1819,7 @@ export function createNexStore() {
       return;
     }
     if (action === 'open' && target) {
-      void openTerminalLink(target, { paneId: paneId || activePaneId.value, cwd: state.panes[paneId]?.cwd ?? '' });
+      void openTerminalLink(target, { paneId: paneId || activePaneId.value, cwd: paneId > 0 ? (state.panes[paneId]?.cwd ?? '') : '' });
     }
   }
 
@@ -1456,24 +1835,10 @@ export function createNexStore() {
         const wid = `win-${windowSeq++}`;
         let firstPaneId = 0;
         const root = await hydrateLayoutBlueprint(wSeed.tree, async leaf => {
-          const dirOk = !!leaf.cwd && !!fs.stat(leaf.cwd)?.isDirectory;
-          const run = dirOk && state.prefs.resumePrograms && Array.isArray(leaf.run)
-            ? toShellLine(leaf.run, state.prefs.defaultShell || os.env('SHELL') || '')
-            : null;
-          const meta = await pty.spawn({
-            cols: 100,
-            rows: 30,
-            scrollback: state.prefs.scrollback,
-            cwd: dirOk ? leaf.cwd : os.cwd(),
-            shell: state.prefs.defaultShell || undefined,
-            typeAtPrompt: run ?? undefined,
-            sessionId: sid,
-            windowId: wid,
-            title: leaf.title,
-          });
-          if (!firstPaneId) firstPaneId = meta.id;
-          await refreshPanes();
-          return meta.id;
+          const id = await hydrateSeedLeaf(leaf, sid, wid);
+          if (!firstPaneId) firstPaneId = id;
+          if (id > 0) await refreshPanes();
+          return id;
         });
         if (firstPaneId) {
           restoredWindows.push({
@@ -1578,10 +1943,12 @@ export function createNexStore() {
           if (state.prefs.bellSound) triggerCue('tap');
         }),
         pty.on('exit', ({ paneId }) => {
-          if (helperPanes.delete(paneId)) {
+          if (autoCloseHelpers.delete(paneId)) {
+            helperPanes.delete(paneId);
             void pty.close(paneId).catch(() => {});
             return;
           }
+          if (helperPanes.has(paneId)) return;
           void refreshPanes();
         }),
         pty.on('cli_spawn', ({ paneId, parentPaneId, split, sessionId, title, focus }) => {
@@ -1683,6 +2050,7 @@ export function createNexStore() {
     for (const t of leaving.values()) clearTimeout(t);
     for (const pid of helperPanes) void pty.close(pid).catch(() => {});
     helperPanes.clear();
+    autoCloseHelpers.clear();
     if (topoTimer) {
       clearTimeout(topoTimer);
       saveTopologyNow();
@@ -1746,6 +2114,14 @@ export function createNexStore() {
     openRenameSession,
     openRenameWindow,
     submitRename,
+    openPreviewPane,
+    openWorkspaceReadmePreview,
+    openDiffPreviewPane,
+    reloadPreviewPane,
+    setPreviewDiffScope,
+    updatePreviewTarget,
+    sendSnippetToAdjacentTerminal,
+    openInConfiguredEditor,
     createSession,
     createWindow,
     reopenClosedWindow,

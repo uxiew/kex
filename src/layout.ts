@@ -20,12 +20,21 @@ export interface PaneSplit {
 
 export type LayoutNode = PaneLeaf | PaneSplit;
 
+export interface PreviewLeafSeed {
+  readonly mode: 'file' | 'diff';
+  readonly target: string;
+  readonly line?: number;
+  readonly diffScope?: 'worktree' | 'head';
+}
+
 export interface LayoutLeafSeed {
   readonly kind: 'leaf';
   readonly cwd?: string;
   readonly title?: string;
   /** 重启后要接着跑的命令，见 resume.ts */
   readonly run?: readonly string[];
+  /** 非 PTY 原生预览叶子（Markdown / Git Diff / 代码 / 图像） */
+  readonly preview?: PreviewLeafSeed;
 }
 
 export interface LayoutSplitSeed {

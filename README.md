@@ -9,7 +9,8 @@
 - **编程智能体协议深度对齐**：
   - **OSC 7501 rev 0.4**：支持 `ESC ] 7501 ; ? ST` 能力握手自动应答、冒号分隔键值、Base64 `title` / `msg` 解码与 `idle / working / done / blocked / error`（含 `kind=permission|question|auth`）状态流转；后台分屏阻塞时自动更新 Dock / 任务栏未读角标、触发注意弹跳、播放对应程序化 PCM 耳标音效，并支持 `Mod+Shift+U` 一键跳至待处理窗格。
   - **OSC 133 `A` / OSC 52 / OSC 7577**：64 槽 Shell 提示符虚拟行索引支持 `Mod+ArrowUp` / `Mod+ArrowDown` 一键跳至上/下一处命令输出（新提示符自动清除 `working`/`blocked`，同时保留 `done`/`error` 结果）；焦点窗格门控 `OSC 52` 安全剪贴板；`OSC 7577` 程序上报恢复命令（验签名）与 `$REX_BLOCK` / `$REX_SERVER` / `$REX_BIN_DIR` / `$OSC7577_TOKEN` 自动注入。
-- **`kex`（同构别名 `rex`）本地多智能体编排 CLI**：自动在 `127.0.0.1` 随机端口启动 256-bit CSPRNG Bearer Token（`server.json` `0600`）控制服务，终端内脚本或 AI 智能体可直接编排会话与兄弟分屏，支持 `kex skill` 一键输出智能体编排技能说明。
+- **零 WebView 原生混排预览分屏（`<PreviewPane>`）**：在任意递归分屏树内与 PTY 终端并排混排渲染 **Markdown 文档**（含代码块一键发至相邻终端、表格、任务清单、相对链接无缝跳转与磁盘修改实时热重载）、**Git Diff 双模对比**（工作区变更 vs `HEAD` 最近提交，点击任意差异行直达编辑器行号）、**带定位行高亮的源码查看器**与**本地图像查看器**，完整支持分屏缩放、焦点方位切换、拓扑持久化与 `Mod+Shift+T` 撤销恢复。
+- **`kex`（同构别名 `rex`）本地多智能体编排 CLI**：自动在 `127.0.0.1` 随机端口启动 256-bit CSPRNG Bearer Token（`server.json` `0600`）控制服务，终端内脚本或 AI 智能体可直接编排会话、兄弟终端分屏与原生文档/Diff 预览分屏，支持 `kex skill` 一键输出智能体编排技能说明。
 - **系统原生桌面体验、15 套实时图标与四合一主题工坊**：沉浸式 `hiddenInset` / 无边框标题栏（`<WindowTitlebar>`）、原生顶部应用菜单栏、15 套程序化 SDF PNG 应用图标实时热切、7 种 22.05kHz PCM 合成状态耳标音（带独立音量与试听）、3 档全局动效（`snappy / natural / off`）、`Ctrl+B` 前缀与 `Resize Mode` 实时提示胶囊（`<KeySequenceHud>`），内置 10 套精选配色并支持一键导入 **Ghostty、iTerm2 `.itermcolors`、Nex JSON 与 Windows Terminal JSON** 主题。
 
 ## 单文件跨平台体积（v0.2.0 实测）
@@ -57,6 +58,8 @@ PANE=$(kex split right --no-focus --label worker)           # 在右侧静默切
 kex send --pane "$PANE" --submit "npm test"                 # 原子括号粘贴发送指令并回车提交
 kex wait --pane "$PANE" --pattern "PASS" --timeout-ms 15000 # 阻塞等待目标分屏匹配关键字或静默收敛
 kex capture --pane "$PANE" --lines 60 --trim                # 抓取目标分屏屏幕或回滚纯文本
+kex preview README.md --split right                         # 在右侧切出零 WebView 原生 Markdown / 源码 / 图片预览分屏
+kex diff --head --split below                               # 在下方切出 Git Diff 原生语法对比预览分屏
 kex agent --state blocked --kind permission --name claude --msg "等待确认迁移脚本"
 kex zoom --on                                               # 最大化当前分屏（再执行 --off 还原）
 kex close --pane "$PANE"                                    # 关闭分屏并自动剪枝回收布局树
@@ -131,6 +134,7 @@ KUAW_UPDATE_PRIVKEY="$(cat ./keys/kuaw-update.key)" node scripts/release.mjs \
 | `Mod+W` | 关闭当前分屏窗格（前台有程序或智能体运行时防误关提醒） |
 | `Mod+Alt+方向键` | 按几何方位在相邻分屏间移动焦点 |
 | `Mod+Shift+Enter` | 最大化 / 还原当前焦点分屏 |
+| `Ctrl+B M` / `Ctrl+B D` | 右侧分屏原生预览当前目录 `README.md`（或自选文档/图片） / 原生预览仓库 `Git Diff` |
 | `Ctrl+B ,` / `Ctrl+B $` | 内联重命名当前窗口标签 / 当前会话 |
 | `Ctrl+B W` | 标签搬到单独的窗口 / 放回主窗口 |
 | `Ctrl+B` / `Ctrl+B R` | 唤起 `which-key` 前缀导航 / 进入 `H/J/K/L` 连续调整分屏比例模式 |

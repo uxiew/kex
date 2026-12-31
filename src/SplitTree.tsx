@@ -1,8 +1,9 @@
-// 递归二分分屏树渲染器（<SplitTree>）：支持任意深度水平/垂直分屏嵌套、分隔条实时拖拽与单窗格最大化（Zoom）。
+// 递归二分分屏树渲染器（<SplitTree>）：支持任意深度水平/垂直分屏嵌套、终端与原生预览窗格（Markdown / Diff / 代码 / 图片）混排、分隔条实时拖拽与单窗格最大化（Zoom）。
 import { defineComponent, type VNodeChild } from 'vue';
 import { Split, View } from '@kuaw/vue';
 import { Empty, UiButton } from '@kuaw/ui';
 import type { LayoutNode } from './layout.ts';
+import { PreviewPane } from './PreviewPane.tsx';
 import type { NexStore, NexWindow } from './store.ts';
 import { TerminalPane } from './TerminalPane.tsx';
 
@@ -17,7 +18,11 @@ const SplitBranch = defineComponent({
     return (): VNodeChild => {
       const n = p.node;
       if (n.kind === 'leaf') {
-        return <TerminalPane key={`pane-${n.paneId}`} paneId={n.paneId} store={p.store} tab={p.tab} split={p.tab.root.kind !== 'leaf'} />;
+        const isSplit = p.tab.root.kind !== 'leaf';
+        if (n.paneId < 0) {
+          return <PreviewPane key={`prev-${n.paneId}`} paneId={n.paneId} store={p.store} tab={p.tab} split={isSplit} />;
+        }
+        return <TerminalPane key={`pane-${n.paneId}`} paneId={n.paneId} store={p.store} tab={p.tab} split={isSplit} />;
       }
       return (
         <Split
@@ -52,13 +57,23 @@ export const SplitTree = defineComponent({
       if (win.zoomedPaneId) {
         return (
           <View class="col grow bg-termBg">
-            <TerminalPane
-              key={`zoom-${win.zoomedPaneId}`}
-              paneId={win.zoomedPaneId}
-              store={p.store}
-              tab={win}
-              zoomed
-            />
+            {win.zoomedPaneId < 0 ? (
+              <PreviewPane
+                key={`zoom-${win.zoomedPaneId}`}
+                paneId={win.zoomedPaneId}
+                store={p.store}
+                tab={win}
+                zoomed
+              />
+            ) : (
+              <TerminalPane
+                key={`zoom-${win.zoomedPaneId}`}
+                paneId={win.zoomedPaneId}
+                store={p.store}
+                tab={win}
+                zoomed
+              />
+            )}
           </View>
         );
       }

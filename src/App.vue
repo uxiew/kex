@@ -103,6 +103,8 @@ onMounted(() => {
       items: [
         { id: 'menu.splitRight', label: '向右垂直分屏', shortcut: chord('Mod+D') },
         { id: 'menu.splitDown', label: '向下水平分屏', shortcut: chord('Mod+Shift+D') },
+        { id: 'menu.previewDoc', label: '右侧分屏预览 README / 文档', shortcut: 'Ctrl+B M' },
+        { id: 'menu.previewDiff', label: '右侧分屏预览 Git Diff', shortcut: 'Ctrl+B D' },
         { id: 'menu.zoomPane', label: '最大化 / 还原当前分屏', shortcut: chord('Mod+Shift+Enter') },
         { id: 'menu.resizeMode', label: '进入键盘调整分屏比例模式' },
         { separator: true },
@@ -141,6 +143,8 @@ onMounted(() => {
     else if (id === 'menu.closePane') void store.requestClosePane(store.activePaneId.value, 'ui');
     else if (id === 'menu.splitRight') void store.splitActivePane('right');
     else if (id === 'menu.splitDown') void store.splitActivePane('below');
+    else if (id === 'menu.previewDoc') void store.openWorkspaceReadmePreview();
+    else if (id === 'menu.previewDiff') void store.openDiffPreviewPane();
     else if (id === 'menu.zoomPane') store.toggleZoom();
     else if (id === 'menu.resizeMode') store.state.keyMode = 'resize';
     else if (id === 'menu.jumpUrgent') store.jumpToUrgentPane();
@@ -240,6 +244,24 @@ const commandItems = computed<CommandItem[]>(() => {
       shortcut: chord('Mod+Shift+D'),
       keywords: ['split', 'down', 'horizontal', 'pane'],
       onSelect: () => { void store.splitActivePane('below'); },
+    },
+    {
+      id: 'cmd.previewDoc',
+      group: '会话与分屏',
+      label: 'Preview Markdown / File in Split: 右侧分屏原生预览文档或源码',
+      icon: 'fileCode',
+      shortcut: 'Ctrl+B M',
+      keywords: ['preview', 'markdown', 'readme', 'doc', 'code', 'image'],
+      onSelect: () => { void store.openWorkspaceReadmePreview(); },
+    },
+    {
+      id: 'cmd.previewDiff',
+      group: '会话与分屏',
+      label: 'Preview Git Diff in Split: 右侧分屏原生预览仓库变更对比',
+      icon: 'gitBranch',
+      shortcut: 'Ctrl+B D',
+      keywords: ['preview', 'git', 'diff', 'patch', 'review', 'head'],
+      onSelect: () => { void store.openDiffPreviewPane(); },
     },
     {
       id: 'cmd.resizeMode',
@@ -426,28 +448,30 @@ const switcherItems = computed<CommandItem[]>(() => {
   store.state.sessions.forEach((sess, sIdx) => {
     const sIds = collectSessionPaneIds(sess);
     const activeWin = sess.windows.find(w => w.id === sess.activeWindowId) ?? sess.windows[0];
-    const snap = activeWin ? store.state.panes[activeWin.activePaneId] : undefined;
+    const snap = activeWin && activeWin.activePaneId > 0 ? store.state.panes[activeWin.activePaneId] : undefined;
+    const prev = activeWin && activeWin.activePaneId < 0 ? store.state.previews[activeWin.activePaneId] : undefined;
     out.push({
       id: `sess:${sess.id}`,
       group: '活跃终端会话 (Session)',
       label: `${sIdx + 1}. ${sess.name}`,
-      subtitle: snap?.cwd ? `${basename(snap.cwd)}${snap.gitBranch ? ` · ${snap.gitBranch}` : ''}` : undefined,
+      subtitle: prev ? `预览 · ${prev.title}` : snap?.cwd ? `${basename(snap.cwd)}${snap.gitBranch ? ` · ${snap.gitBranch}` : ''}` : undefined,
       icon: 'folder',
       badge: `${sess.windows.length} 页 · ${sIds.length} 窗`,
-      keywords: [sess.name, snap?.cwd ?? '', snap?.gitBranch ?? '', snap?.agentName ?? ''],
+      keywords: [sess.name, snap?.cwd ?? '', snap?.gitBranch ?? '', snap?.agentName ?? '', prev?.title ?? ''],
       onSelect: () => store.focusSession(sess.id),
     });
     sess.windows.forEach((win, wIdx) => {
       const wIds = collectPaneIds(win.root);
-      const wSnap = store.state.panes[win.activePaneId];
+      const wSnap = win.activePaneId > 0 ? store.state.panes[win.activePaneId] : undefined;
+      const wPrev = win.activePaneId < 0 ? store.state.previews[win.activePaneId] : undefined;
       out.push({
         id: `win:${win.id}`,
         group: `窗口标签 (${sess.name})`,
         label: `${sess.name} / ${wIdx + 1}. ${win.name}`,
-        subtitle: wSnap?.cwd ? `${basename(wSnap.cwd)}${wSnap.gitBranch ? ` · ${wSnap.gitBranch}` : ''}` : undefined,
-        icon: 'terminal',
+        subtitle: wPrev ? `预览 · ${wPrev.title}` : wSnap?.cwd ? `${basename(wSnap.cwd)}${wSnap.gitBranch ? ` · ${wSnap.gitBranch}` : ''}` : undefined,
+        icon: wPrev ? (wPrev.mode === 'diff' ? 'gitBranch' : 'fileCode') : 'terminal',
         badge: win.away ? '单独窗口' : `${wIds.length} 窗`,
-        keywords: [sess.name, win.name, wSnap?.cwd ?? '', wSnap?.gitBranch ?? ''],
+        keywords: [sess.name, win.name, wSnap?.cwd ?? '', wSnap?.gitBranch ?? '', wPrev?.title ?? ''],
         onSelect: () => store.revealPane(win.activePaneId),
       });
     });

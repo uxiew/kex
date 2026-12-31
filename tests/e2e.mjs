@@ -85,6 +85,55 @@ import {
       lkUnc === null && getKexSkillMarkdown().includes('kex-terminal-orchestration'),
     { lkColon, lkParen, lkDiff, lkUnc },
   );
+
+  const previewModOut = join(workDir, 'preview-lib.mjs');
+  await (await esbuild()).build({
+    ...baseOptions(false),
+    outfile: previewModOut,
+    absWorkingDir: tc.kuawRoot,
+    entryPoints: [join(PROJECT_ROOT, 'src/preview.ts')],
+    plugins: [aliasPlugin()],
+  });
+  const { detectArtifactKind, parseMarkdownDocument, parseUnifiedDiff } = await import(pathToFileURL(previewModOut).href);
+  const mdAst = parseMarkdownDocument([
+    '---',
+    'name: kex-skill',
+    '---',
+    '# Kex Preview',
+    '- [x] Zero WebView',
+    '```bash',
+    'kex preview README.md',
+    '```',
+    '| ColA | ColB |',
+    '| --- | --- |',
+    '| 1 | 2 |',
+  ].join('\n'));
+  const diffAst = parseUnifiedDiff([
+    'commit 123456',
+    'diff --git a/src/a.ts b/src/a.ts',
+    '--- a/src/a.ts',
+    '+++ b/src/a.ts',
+    '@@ -10,2 +10,3 @@',
+    ' const x = 1;',
+    '-const y = 2;',
+    '+const y = 3;',
+    '+const z = 4;',
+  ].join('\n'));
+  assertGate(
+    '零 WebView 原生混排预览解析器：精准解析 Markdown Frontmatter/标题/代码块/任务清单/表格与 Unified Git Diff 行号',
+    detectArtifactKind('README.md') === 'markdown' &&
+      detectArtifactKind('shot.png') === 'image' &&
+      detectArtifactKind('fix.patch') === 'diff' &&
+      detectArtifactKind('main.ts') === 'code' &&
+      mdAst.some(b => b.kind === 'frontmatter') &&
+      mdAst.some(b => b.kind === 'heading' && b.content.text === 'Kex Preview') &&
+      mdAst.some(b => b.kind === 'list' && b.items[0]?.checked === true) &&
+      mdAst.some(b => b.kind === 'code' && b.lang === 'bash') &&
+      mdAst.some(b => b.kind === 'table' && b.rows.length === 1) &&
+      diffAst.totalAdds === 2 && diffAst.totalDels === 1 &&
+      diffAst.files[0]?.path === 'src/a.ts' && diffAst.files[0]?.hunks[0]?.startNewLine === 10,
+    { mdKinds: mdAst.map(b => b.kind), diffAst },
+  );
 }
 
 // ============================================================================
@@ -305,15 +354,29 @@ await buildHost();
   await h3.cmd('key Mod+Shift+U');
   await h3.cmd('wait 160');
   const focusAfterJump = ((await h3.cmd('axtree')).items ?? []).find(x => x.label === `终端 ${firstId}`)?.focused === true;
+
+  // v0.4.0 原生非 PTY 混排预览分屏（kex preview README.md + kex diff --head）
+  const prevRes = cli3('preview', join(PROJECT_ROOT, 'README.md'), '--split', 'right');
+  for (let i = 0; i < 40 && !(await h3.text()).some(s => s.includes('MARKDOWN')); i++) await h3.cmd('wait 50');
+  const diffRes = cli3('diff', PROJECT_ROOT, '--head', '--split', 'below');
+  for (let i = 0; i < 60 && !(await h3.text()).some(s => s.includes('GIT DIFF') && s.includes('HEAD 提交')); i++) await h3.cmd('wait 60');
+  const uiPreview = await h3.text();
+  const previewOk = prevRes.status === 0 && diffRes.status === 0 &&
+    uiPreview.some(s => s.includes('README.md')) &&
+    uiPreview.some(s => s.includes('MARKDOWN')) &&
+    uiPreview.some(s => s.includes('核心特性')) &&
+    uiPreview.some(s => s.includes('GIT DIFF')) &&
+    uiPreview.some(s => s.includes('HEAD 提交'));
+
   const dump3 = await h3.cmd('dump');
   await h3.quit();
 
   assertGate(
-    'Kex v0.3.0 高频工作流（ASan + UBSan）：Ctrl+B , 内联重命名、忙进程双击 Mod+W 防误关、Mod+Shift+T 撤销关闭标签、Mod+Shift+U 跳至待处理智能体与 kex skill',
+    'Kex v0.4.0 高频工作流与原生混排预览（ASan + UBSan）：内联重命名、防误关、Mod+Shift+T、Mod+Shift+U、kex skill 与 kex preview/diff',
     skillOut.includes('kex-terminal-orchestration') &&
-      renamedOk && survivedFirstClose && warnShown && closedOnSecond && reopenedOk && focusAfterJump &&
+      renamedOk && survivedFirstClose && warnShown && closedOnSecond && reopenedOk && focusAfterJump && previewOk &&
       dump3.rejects === 0 && h3.err === '',
-    { skillOk: skillOut.includes('kex-terminal-orchestration'), renamedOk, survivedFirstClose, warnShown, closedOnSecond, reopenedOk, focusAfterJump, rejects: dump3.rejects, err: h3.err },
+    { skillOk: skillOut.includes('kex-terminal-orchestration'), renamedOk, survivedFirstClose, warnShown, closedOnSecond, reopenedOk, focusAfterJump, previewOk, rejects: dump3.rejects, err: h3.err },
   );
 }
 

@@ -43,6 +43,8 @@ export const TerminalPane = defineComponent({
       { separator: true },
       { id: 'split-right', label: '向右分屏', icon: 'splitHorizontal', shortcut: chord('Mod+D'), onSelect: on(() => { void p.store.splitActivePane('right'); }) },
       { id: 'split-down', label: '向下分屏', icon: 'splitVertical', shortcut: chord('Mod+Shift+D'), onSelect: on(() => { void p.store.splitActivePane('below'); }) },
+      { id: 'preview-doc', label: '右侧分屏预览 README / 文档', icon: 'fileCode', shortcut: 'Ctrl+B M', onSelect: on(() => { void p.store.openWorkspaceReadmePreview('right'); }) },
+      { id: 'preview-diff', label: '右侧分屏预览 Git Diff', icon: 'gitBranch', shortcut: 'Ctrl+B D', onSelect: on(() => { void p.store.openDiffPreviewPane(undefined, { side: 'right' }); }) },
       { id: 'zoom', label: p.zoomed ? '还原分屏' : '最大化窗格', icon: p.zoomed ? 'minimize' : 'maximize', shortcut: chord('Mod+Shift+Enter'), onSelect: () => p.store.toggleZoom(p.paneId) },
       { separator: true },
       { id: 'prev-prompt', label: '上一条命令', icon: 'chevronUp', shortcut: chord('Mod+↑'), onSelect: on(() => p.store.jumpToPrompt(-1)) },

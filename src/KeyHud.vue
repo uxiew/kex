@@ -7,6 +7,7 @@ defineProps<{ store: NexStore; me: string }>();
 const leader: readonly KeyHintEntry[] = [
   { key: '% / v', label: '向右分屏' },
   { key: '" / s', label: '向下分屏' },
+  { key: 'm / d', label: '预览 Markdown / Git Diff' },
   { key: 'c', label: '新建窗口标签' },
   { key: 'n / p', label: '切换窗口标签' },
   { key: ', / $', label: '重命名标签 / 会话' },

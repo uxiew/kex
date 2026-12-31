@@ -70,6 +70,7 @@ const closeConfirmOptions = [
 
 const linkEditorOptions = [
   { label: '自动探测 (Cursor / VS Code / Zed / 系统)', value: 'auto' },
+  { label: '分屏内原生预览 (Markdown / 代码 / 图片)', value: 'preview' },
   { label: '右侧分屏内打开 ($VISUAL / $EDITOR +行号)', value: 'split' },
   { label: 'Cursor (cursor -g file:line:col)', value: 'cursor' },
   { label: 'VS Code (code -g file:line:col)', value: 'code' },

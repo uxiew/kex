@@ -60,6 +60,8 @@ export function useKexKeys(store: NexStore, me: string) {
       else if (low === 'x') void store.requestClosePane(store.activePaneId.value, 'key');
       else if (low === 'r') st.keyMode = 'resize';
       else if (low === 'u') store.jumpToUrgentPane();
+      else if (low === 'm') void store.openWorkspaceReadmePreview();
+      else if (low === 'd') void store.openDiffPreviewPane();
       else if (k === ',') { if (me) store.raise(); store.openRenameWindow(store.activeWindow.value?.id); }
       else if (k === '$') { if (me) store.raise(); store.openRenameSession(store.activeSession.value?.id); }
       else if (k === 'ArrowLeft' || low === 'h') store.navigateAdjacent('left');

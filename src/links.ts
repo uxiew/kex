@@ -1,7 +1,7 @@
 // 终端语义链接解析器（支持安全外链、file: URI、相对/绝对文件:行:列、编译器 path(line,col) 与 Git diff a/ b/ 路径解析，严防 Windows UNC 凭据泄漏）：
 import { dirname, fs, joinPath, normalizePath, os, shell } from '@kuaw/vue';
 
-export type LinkEditorMode = 'auto' | 'split' | 'cursor' | 'code' | 'zed' | 'system';
+export type LinkEditorMode = 'auto' | 'preview' | 'split' | 'cursor' | 'code' | 'zed' | 'system';
 
 export type ParsedTerminalLink =
   | { readonly kind: 'external'; readonly url: string }
@@ -25,6 +25,7 @@ const KEX_SKILL_MARKDOWN = [
   '- Drive interactive processes: `kex send --pane <id> --submit "<cmd>"` or `kex send-key --pane <id> <Enter|Ctrl+C|Escape>`.',
   '- Wait and read output cleanly: `kex wait --pane <id> --pattern "<text>" --idle-ms 200 --timeout-ms 10000` then `kex capture --pane <id> --trim --scrollback`.',
   '- Report live agent status to Kex sidebar: `kex agent --name <claude|codex|gemini> --state <working|blocked|attention|done|error|clear> --summary "<status>"`.',
+  '- Open native split previews (zero WebView): `kex preview [--split right|below|window] <README.md|file.ts|img.png>` and `kex diff [--head|--worktree] [dir]`.',
   '- Manage layout and lifecycle: `kex focus <id|next|prev>`, `kex zoom`, `kex resize <left|right|up|down> 5`, `kex close --pane <id>`.',
 ].join('\n');
 
@@ -139,7 +140,7 @@ export function parseTerminalLink(raw: string, cwd: string): ParsedTerminalLink 
   return hit ? { kind: 'file', ...hit, line, col } : null;
 }
 
-export function detectPreferredCliEditor(mode: LinkEditorMode): 'cursor' | 'code' | 'zed' | 'split' | 'system' {
+export function detectPreferredCliEditor(mode: LinkEditorMode): 'preview' | 'cursor' | 'code' | 'zed' | 'split' | 'system' {
   if (mode !== 'auto') return mode;
   const termProg = (os.env('TERM_PROGRAM') ?? '').toLowerCase();
   if (termProg.includes('cursor')) return 'cursor';
