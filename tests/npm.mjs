@@ -147,7 +147,7 @@ assertGate(
   relRes.status === 0 &&
     pkgBefore === pkgAfter &&
     manifest?.version === JSON.parse(pkgBefore).version &&
-    manifest?.version === '0.7.1' &&
+    manifest?.version === '0.7.2' &&
     manifest?.appId === 'dev.kuaw.kex' &&
     hasDelta &&
     sumsValid,

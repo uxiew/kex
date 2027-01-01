@@ -17,8 +17,8 @@ const {
   darkTheme?: boolean;
 }>();
 
-const CLAUDE_STARBURST = 'M12 4.3v15.4M4.3 12h15.4M6.55 6.55l10.9 10.9M17.45 6.55l-10.9 10.9';
-const TERMINAL_PROMPT = 'M5.4 16.4l4.8-4.4-4.8-4.4M12.1 16.7h6.3';
+const CLAUDE_STARBURST = 'M12 4.4v15.2M4.4 12h15.2M6.65 6.65l10.7 10.7M17.35 6.65l-10.7 10.7';
+const TERMINAL_PROMPT = 'M5.4 16.3l4.7-4.3-4.7-4.3M12.2 16.6h6.2';
 const SPARK_PATH = 'M12 3.2l2.2 6.6L20.8 12l-6.6 2.2L12 20.8l-2.2-6.6L3.2 12l6.6-2.2z';
 const DIFF_PATH = 'M7 4v11M17 9a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2zM7 20a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2zM17 9a8 8 0 0 1-8 8';
 const DOC_PATH = 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9.5 13l-1.8 1.8 1.8 1.8M14.5 13l1.8 1.8-1.8 1.8';
@@ -36,7 +36,7 @@ const visual = computed<TileVisual>(() => {
     case 'claude':
       return { bg: '#d97757', fg: '#ffffff', path: CLAUDE_STARBURST, strokeWidth: 2.05 };
     case 'codex':
-      return { bg: '#132a25', fg: '#34d399', path: TERMINAL_PROMPT, strokeWidth: 2.2 };
+      return { bg: '#132a25', fg: '#34d399', path: TERMINAL_PROMPT, strokeWidth: 2.15 };
     case 'gemini':
       return { bg: '#2563eb', fg: '#ffffff', path: SPARK_PATH, strokeWidth: 1.9 };
     case 'diff':
@@ -44,12 +44,12 @@ const visual = computed<TileVisual>(() => {
     case 'doc':
       return { bg: '#1e293b', fg: '#7dd3fc', path: DOC_PATH, strokeWidth: 1.9 };
     default:
-      return { bg: '#1f242d', fg: '#4ade80', path: TERMINAL_PROMPT, strokeWidth: 2.25 };
+      return { bg: '#232832', fg: '#4ade80', path: TERMINAL_PROMPT, strokeWidth: 2.2 };
   }
 });
 
-const rimColor = computed<`#${string}`>(() => (darkTheme ? '#ffffff29' : '#ffffffeb'));
-const peekBg = computed<`#${string}`>(() => (darkTheme ? '#475569' : '#374151'));
+const cardRimColor = computed<`#${string}`>(() => (darkTheme ? '#ffffff2e' : '#ffffff'));
+const peekFillColor = computed<`#${string}`>(() => (darkTheme ? '#4b5563' : '#434a54'));
 
 const statusDotClass = computed<string>(() => {
   if (agentState === 'blocked' || agentState === 'attention') return 'bg-warning';
@@ -61,20 +61,26 @@ const statusDotClass = computed<string>(() => {
 </script>
 
 <template>
-  <View class="relative row items-center justify-center w-20 h-22" aria-hidden>
-    <!-- 多窗格分屏时在图标顶部露出的层叠背卡（对标 Nex 分屏叠卡指示） -->
+  <View class="relative row items-center justify-center w-22 h-24" aria-hidden>
+    <!-- 多窗格分屏时在图标顶部露出的带白边层叠背卡（1:1 复刻 Nex 分屏叠卡卡片感） -->
     <View
       v-if="paneCount > 1"
-      class="absolute w-14 h-5 rounded-3"
-      :style="{ left: 3, top: 0, backgroundColor: peekBg, zIndex: 0 }"
-    />
-    <!-- 20×20 圆角方形应用/智能体瓷贴 -->
-    <View
-      class="row items-center justify-center w-20 h-19 rounded-6 border-1"
+      class="absolute w-16 h-7 rounded-4 border-1"
       :style="{
-        marginTop: paneCount > 1 ? 2 : 0,
+        left: 3,
+        top: 0,
+        backgroundColor: peekFillColor,
+        borderColor: cardRimColor,
+        zIndex: 0,
+      }"
+    />
+    <!-- 22×20 白边包裹圆角方形应用瓷贴 -->
+    <View
+      class="row items-center justify-center w-22 h-20 rounded-6 border-1 shadow-sm"
+      :style="{
+        marginTop: paneCount > 1 ? 3 : 0,
         backgroundColor: visual.bg,
-        borderColor: rimColor,
+        borderColor: cardRimColor,
         zIndex: 1,
       }"
     >

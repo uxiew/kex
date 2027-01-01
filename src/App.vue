@@ -49,9 +49,9 @@ function refreshMainAreaRect(): void {
 
 function resolveMainAreaRect(): { x: number; y: number; width: number; height: number } | null {
   if (mainAreaRect && mainAreaRect.width > 0 && mainAreaRect.height > 0) return mainAreaRect;
-  if (vp.width <= 0 || vp.height <= 42) return null;
+  if (vp.width <= 0 || vp.height <= 44) return null;
   const sideW = store.state.prefs.sidebarOpen && !vp.compact ? 241 : 6;
-  const topH = 42 + (store.state.findOpen && store.state.findIn === '' ? 36 : 0);
+  const topH = 44 + (store.state.findOpen && store.state.findIn === '' ? 36 : 0);
   const width = vp.width - sideW - 6;
   const height = vp.height - topH - 6;
   return width > 40 && height > 40 ? { x: sideW, y: topH, width, height } : null;
@@ -79,7 +79,7 @@ function onTabItemDrag(win: NexWindow, e: DragEvent): void {
   }
   if (e.phase === 2 || e.phase === 3) {
     tabDragging.value = false;
-    void nextTick(() => syncTabPill(true));
+    syncTabPill('snap');
   }
   if (e.phase === 3 || win.id === store.mainTab.value?.id) {
     if (tabDockZone.value !== null) tabDockZone.value = null;
@@ -100,7 +100,7 @@ function onTabExternalDrop(win: NexWindow, e: DragEvent): boolean {
   tabDragging.value = false;
   const rect = resolveMainAreaRect();
   tabDockZone.value = null;
-  void nextTick(() => syncTabPill(true));
+  syncTabPill('snap');
   if (!rect || win.id === store.mainTab.value?.id) return false;
   const zone = resolveDockDropZone(rect, e.x, e.y);
   if (!zone) return false;
@@ -683,7 +683,7 @@ const totalBadges = computed(() => Math.max(store.totalUnreadAlerts.value, store
 const activeWindows = computed(() => store.activeSession.value?.windows.filter(w => !w.away) ?? []);
 const isDarkTheme = computed(() => store.currentThemeObj.value.dark);
 
-// ---------- 顶栏凹陷胶囊槽底层滑块 + 新建标签原地柔和淡入（前景文字零跳移、零回弹抖动） ----------
+// ---------- 顶栏等宽连续胶囊槽 + 确定性同帧滑块与新建标签丝滑舒展（零字重抖动、零标题跳宽） ----------
 interface TabPillGeom {
   readonly x: number;
   readonly y: number;
@@ -691,30 +691,53 @@ interface TabPillGeom {
   readonly h: number;
 }
 
-const tabTrackRef = ref<NodeHandle | null>(null);
+const TAB_TRACK_PAD = 1;
+const TAB_TRACK_GAP = 2;
+const TAB_PILL_H = 30;
+
 const tabPillRef = ref<NodeHandle | null>(null);
-const tabRefs = new Map<string, NodeHandle>();
-const tabBoxes = new Map<string, TabPillGeom>();
 const knownTabIds = new Set<string>();
-const tabPillReady = shallowRef(false);
 const tabPillGeom = shallowRef<TabPillGeom | null>(null);
 const anim = useAnimate();
 let lastPillGeom: TabPillGeom | null = null;
-let pillMeasuring = false;
 
-function tabMotionMs(base = 155): number {
+const tabItemWidth = computed<number>(() => {
+  const count = Math.max(1, activeWindows.value.length);
+  const avail = Math.max(240, (vp.width > 0 ? vp.width : 1080) - 320);
+  const per = Math.floor((avail - TAB_TRACK_PAD * 2 - (count - 1) * TAB_TRACK_GAP) / count);
+  return Math.max(114, Math.min(204, per));
+});
+
+const activeTabIndex = computed<number>(() => {
+  const curId = store.mainTab.value?.id ?? '';
+  return activeWindows.value.findIndex(w => w.id === curId);
+});
+
+function tabMotionMs(base = 195): number {
   const prof = store.state.prefs.motionProfile;
   if (prof === 'off') return 0;
   return prof === 'natural' ? Math.round(base * 1.3) : base;
 }
 
-function driveTabPill(box: TabPillGeom, mode: 'snap' | 'glide' | 'fade'): void {
+function computeActiveTabBox(): TabPillGeom | null {
+  const idx = activeTabIndex.value;
+  if (idx < 0) return null;
+  const w = tabItemWidth.value;
+  return {
+    x: TAB_TRACK_PAD + idx * (w + TAB_TRACK_GAP),
+    y: TAB_TRACK_PAD,
+    w,
+    h: TAB_PILL_H,
+  };
+}
+
+function driveTabPill(box: TabPillGeom, mode: 'snap' | 'glide'): void {
   const prev = lastPillGeom;
   lastPillGeom = box;
   tabPillGeom.value = box;
   queuePostFlushCb(() => {
     if (!tabPillRef.value) return;
-    if (mode === 'snap' || store.state.prefs.motionProfile === 'off') {
+    if (mode === 'snap' || !prev || store.state.prefs.motionProfile === 'off') {
       void anim(tabPillRef, {
         from: { x: box.x, width: box.w, opacity: 1 },
         to: { x: box.x, width: box.w, opacity: 1 },
@@ -724,70 +747,21 @@ function driveTabPill(box: TabPillGeom, mode: 'snap' | 'glide' | 'fade'): void {
       });
       return;
     }
-    if (mode === 'fade') {
-      const dur = tabMotionMs(140);
-      void anim(tabPillRef, {
-        from: { x: box.x, width: box.w, opacity: 0.35 },
-        to: { x: box.x, width: box.w, opacity: 1 },
-        duration: dur,
-        easing: 'ease-out',
-        hold: true,
-      });
-      return;
-    }
-    const dur = prev ? tabMotionMs(155) : 0;
+    const dur = tabMotionMs(195);
     void anim(tabPillRef, {
-      from: { x: prev ? prev.x : box.x, width: prev ? prev.w : box.w, opacity: 1 },
+      from: { x: prev.x, width: prev.w, opacity: 1 },
       to: { x: box.x, width: box.w, opacity: 1 },
-      fromCurrent: Boolean(prev),
+      fromCurrent: true,
       duration: dur,
       easing: 'ease-out',
       hold: true,
-      force: dur === 0,
     });
   });
 }
 
-async function measureAllTabBoxes(): Promise<boolean> {
-  const tr = await tabTrackRef.value?.measure();
-  if (!tr || tr.width <= 0) return false;
-  const entries = [...tabRefs.entries()];
-  const measured = await Promise.all(entries.map(async ([id, hdl]) => [id, await hdl.measure()] as const));
-  tabBoxes.clear();
-  for (const [id, r] of measured) {
-    if (r && r.width > 0 && r.height > 0) {
-      tabBoxes.set(id, {
-        x: Math.round(r.x - tr.x),
-        y: Math.round(r.y - tr.y),
-        w: Math.round(r.width),
-        h: Math.round(r.height),
-      });
-    }
-  }
-  return tabBoxes.size > 0;
-}
-
-async function syncTabPill(snapActive: boolean, fadeActive = false): Promise<void> {
-  if (pillMeasuring) return;
-  pillMeasuring = true;
-  try {
-    const ok = await measureAllTabBoxes();
-    if (!ok) return;
-    const curId = store.mainTab.value?.id ?? '';
-    const hit = tabBoxes.get(curId);
-    if (hit) {
-      if (!tabPillReady.value) {
-        tabPillReady.value = true;
-        driveTabPill(hit, fadeActive ? 'fade' : 'snap');
-      } else if (fadeActive) {
-        driveTabPill(hit, 'fade');
-      } else if (snapActive) {
-        driveTabPill(hit, 'snap');
-      }
-    }
-  } finally {
-    pillMeasuring = false;
-  }
+function syncTabPill(mode: 'snap' | 'glide'): void {
+  const box = computeActiveTabBox();
+  if (box) driveTabPill(box, mode);
 }
 
 function bindTabRef(id: string, el: unknown): void {
@@ -795,59 +769,44 @@ function bindTabRef(id: string, el: unknown): void {
     const node = el as NodeHandle;
     const isFresh = !knownTabIds.has(id);
     knownTabIds.add(id);
-    tabRefs.set(id, node);
     if (isFresh && store.state.ready && store.state.prefs.motionProfile !== 'off' && activeWindows.value.length > 1) {
+      const targetW = tabItemWidth.value;
+      const startW = Math.max(56, Math.round(targetW * 0.42));
       queuePostFlushCb(() => {
         void anim(node, {
-          from: { opacity: 0, scale: 0.95 },
-          to: { opacity: 1, scale: 1 },
-          duration: tabMotionMs(145),
+          from: { width: startW, opacity: 0 },
+          to: { width: targetW, opacity: 1 },
+          duration: tabMotionMs(195),
           easing: 'ease-out',
         });
       });
     }
-  } else {
-    tabRefs.delete(id);
-    tabBoxes.delete(id);
   }
 }
 
 watch(
-  () => activeWindows.value.map(w => w.id).join(','),
-  (nowList, oldList) => {
+  () => [
+    activeWindows.value.map(w => w.id).join(','),
+    store.mainTab.value?.id ?? '',
+    tabItemWidth.value,
+    store.activeSession.value?.id ?? '',
+  ] as const,
+  ([nowList, nowMainId, nowW, nowSess], oldVal) => {
     const nowIds = nowList ? nowList.split(',') : [];
-    const oldIds = oldList ? oldList.split(',') : [];
     if (!store.state.ready) {
       for (const id of nowIds) knownTabIds.add(id);
     }
-    const addedNew = store.state.ready && nowIds.length > oldIds.length;
-    void nextTick(() => syncTabPill(!addedNew, addedNew));
+    if (!oldVal || nowSess !== oldVal[3]) {
+      lastPillGeom = null;
+      for (const id of nowIds) knownTabIds.add(id);
+      syncTabPill('snap');
+      return;
+    }
+    const [, oldMainId, oldW] = oldVal;
+    const widthResizedOnly = nowMainId === oldMainId && nowList === oldVal[0] && nowW !== oldW;
+    syncTabPill(widthResizedOnly ? 'snap' : 'glide');
   },
   { immediate: true },
-);
-
-watch(
-  () => store.mainTab.value?.id ?? '',
-  (nowId, oldId) => {
-    if (!nowId || nowId === oldId) return;
-    const cached = tabBoxes.get(nowId);
-    if (cached && tabPillReady.value && oldId && tabBoxes.has(oldId)) {
-      driveTabPill(cached, 'glide');
-      void nextTick(() => syncTabPill(false));
-    } else {
-      void nextTick(() => syncTabPill(false, true));
-    }
-  },
-);
-
-watch(
-  () => store.activeSession.value?.id ?? '',
-  () => {
-    tabPillReady.value = false;
-    lastPillGeom = null;
-    for (const w of activeWindows.value) knownTabIds.add(w.id);
-    void nextTick(() => syncTabPill(true));
-  },
 );
 
 const tabMenu = (win: NexWindow): UiMenuItem[] => [
@@ -908,10 +867,7 @@ function tabDisplayLabel(win: NexWindow): string {
   return cwdBase || win.name;
 }
 
-watch(
-  () => activeWindows.value.map(w => `${w.id}:${tabDisplayLabel(w)}:${tabFirstPort(w)}`).join('|'),
-  () => { void nextTick(() => syncTabPill(true)); },
-);
+
 
 function tabState(win: NexWindow): AgentState {
   if (win.id === store.mainTab.value?.id) return 'idle';
@@ -938,12 +894,12 @@ function tabFirstPort(win: NexWindow): number {
     <WindowTitlebar
       :titlebar-style="store.state.prefs.titlebarStyle"
       :fullscreen="store.state.isFullscreen"
-      :height="42"
+      :height="44"
       :bordered="false"
       class="bg-chromeBg"
     >
       <template #left>
-        <View class="row items-center gap-4 mr-4">
+        <View class="row items-center gap-6 mr-6">
           <Tooltip :content="`切换会话侧边栏 (${store.shortcutFor('view.sidebar')})`">
             <View
               role="button"
@@ -953,7 +909,7 @@ function tabFirstPort(win: NexWindow): number {
               active-class="bg-select"
               @click="() => { store.state.prefs.sidebarOpen = !store.state.prefs.sidebarOpen; store.savePrefs(); }"
             >
-              <UiIcon name="panelLeft" :size="15" class="text-muted" />
+              <UiIcon name="panelLeft" :size="16" class="text-muted" />
             </View>
           </Tooltip>
 
@@ -966,12 +922,12 @@ function tabFirstPort(win: NexWindow): number {
               active-class="bg-select"
               @click="() => { store.state.switcherOpen = true; }"
             >
-              <UiIcon name="layers" :size="15" class="text-muted" />
+              <UiIcon name="layers" :size="16" class="text-muted" />
             </View>
           </Tooltip>
         </View>
 
-        <!-- 连续凹陷胶囊槽标签栏（Session -> Window Tabs；支持拖拽排序、向下拖入五向分屏停靠及外部文件夹拖入开页） -->
+        <!-- 连续凹陷胶囊槽标签栏（等宽丝滑舒展；支持拖拽排序、向下拖入五向分屏停靠及外部文件夹拖入开页） -->
         <View
           :class="`row items-center gap-6 ${tabDropOver ? 'rounded-16 bg-select border-1 border-accent px-2' : ''}`"
           @file-drag-over="tabDropOver = true"
@@ -979,16 +935,15 @@ function tabFirstPort(win: NexWindow): number {
           @file-drop="ev => { tabDropOver = false; void store.dropPathsToWindowBar(ev.paths); }"
         >
           <View
-            ref="tabTrackRef"
-            class="relative row items-center p-2 rounded-16 bg-tabTrack"
+            class="relative row items-center p-1 rounded-16 bg-tabTrack"
             :style="{ height: 32 }"
           >
-            <!-- 独立底层活跃标签白/亮色胶囊滑块（前景图标与标题静止不动，零文字瞬移、零跳弹） -->
+            <!-- 独立底层活跃标签白/亮色胶囊滑块（确定性同帧滑移，前景图标与标题静止不动，零字重跳宽、零回弹） -->
             <View
-              v-if="tabPillReady && !tabDragging && tabPillGeom"
+              v-if="!tabDragging && tabPillGeom"
               ref="tabPillRef"
               aria-hidden
-              class="absolute rounded-14 bg-tabActive border-1 border-tabActiveLine shadow-sm"
+              class="absolute rounded-15 bg-tabActive border-1 border-tabActiveLine shadow-sm"
               :style="{
                 left: 0,
                 top: tabPillGeom.y,
@@ -1015,11 +970,12 @@ function tabFirstPort(win: NexWindow): number {
                     :ref="el => bindTabRef(win.id, el)"
                     role="button"
                     :aria-label="`标签 ${win.name}`"
-                    :class="`row items-center gap-7 pl-5 pr-10 h-28 rounded-14 ${
-                      (!tabPillReady || tabDragging) && win.id === store.mainTab.value?.id
+                    :class="`row items-center gap-8 pl-6 pr-8 h-30 rounded-15 ${
+                      tabDragging && win.id === store.mainTab.value?.id
                         ? 'bg-tabActive border-1 border-tabActiveLine shadow-sm'
                         : ''
                     }`"
+                    :style="{ width: tabItemWidth }"
                     :hover-class="win.id === store.mainTab.value?.id ? undefined : 'text-text'"
                     @click="store.focusWindow(win.id)"
                   >
@@ -1031,9 +987,9 @@ function tabFirstPort(win: NexWindow): number {
                     />
                     <UiIcon v-if="win.muted" name="bellOff" :size="11" class="text-muted" />
                     <Text
-                      :class="`text-12 ${
-                        win.id === store.mainTab.value?.id ? 'bold text-text' : 'text-muted'
-                      } ellipsis max-w-176`"
+                      :class="`grow text-13 ${
+                        win.id === store.mainTab.value?.id ? 'text-text' : 'text-muted'
+                      } ellipsis`"
                     >
                       {{ tabDisplayLabel(win) }}
                     </Text>
