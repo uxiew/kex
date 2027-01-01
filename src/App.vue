@@ -49,9 +49,9 @@ function refreshMainAreaRect(): void {
 
 function resolveMainAreaRect(): { x: number; y: number; width: number; height: number } | null {
   if (mainAreaRect && mainAreaRect.width > 0 && mainAreaRect.height > 0) return mainAreaRect;
-  if (vp.width <= 0 || vp.height <= 44) return null;
+  if (vp.width <= 0 || vp.height <= 42) return null;
   const sideW = store.state.prefs.sidebarOpen && !vp.compact ? 241 : 6;
-  const topH = 44 + (store.state.findOpen && store.state.findIn === '' ? 36 : 0);
+  const topH = 42 + (store.state.findOpen && store.state.findIn === '' ? 36 : 0);
   const width = vp.width - sideW - 6;
   const height = vp.height - topH - 6;
   return width > 40 && height > 40 ? { x: sideW, y: topH, width, height } : null;
@@ -894,12 +894,13 @@ function tabFirstPort(win: NexWindow): number {
     <WindowTitlebar
       :titlebar-style="store.state.prefs.titlebarStyle"
       :fullscreen="store.state.isFullscreen"
-      :height="44"
+      :height="42"
+      :traffic-light-x="14"
       :bordered="false"
       class="bg-chromeBg"
     >
       <template #left>
-        <View class="row items-center gap-6 mr-6">
+        <View class="row items-center gap-2">
           <Tooltip :content="`切换会话侧边栏 (${store.shortcutFor('view.sidebar')})`">
             <View
               role="button"
@@ -929,7 +930,7 @@ function tabFirstPort(win: NexWindow): number {
 
         <!-- 连续凹陷胶囊槽标签栏（等宽丝滑舒展；支持拖拽排序、向下拖入五向分屏停靠及外部文件夹拖入开页） -->
         <View
-          :class="`row items-center gap-6 ${tabDropOver ? 'rounded-16 bg-select border-1 border-accent px-2' : ''}`"
+          :class="`row items-center gap-6 ml-2 ${tabDropOver ? 'rounded-16 bg-select border-1 border-accent px-2' : ''}`"
           @file-drag-over="tabDropOver = true"
           @file-drag-leave="tabDropOver = false"
           @file-drop="ev => { tabDropOver = false; void store.dropPathsToWindowBar(ev.paths); }"

@@ -395,7 +395,7 @@ export function createNexStore() {
   async function setTitlebar(style: WindowTitlebarStyle): Promise<void> {
     state.prefs.titlebarStyle = style;
     savePrefs();
-    await setWindowTitlebar(style);
+    await setWindowTitlebar(style, { height: 42, trafficLightX: 14 });
   }
 
   async function selectAppIcon(variantId: AppIconVariantId, persist = true): Promise<void> {
@@ -2055,7 +2055,7 @@ export function createNexStore() {
     applyNexTheme(currentThemeObj.value);
     setMotionProfile(state.prefs.motionProfile);
     void setWindowMinSize(760, 480);
-    void setWindowTitlebar(state.prefs.titlebarStyle);
+    void setWindowTitlebar(state.prefs.titlebarStyle, { height: 42, trafficLightX: 14 });
     void getWindowState().then(ws => { state.isFullscreen = Boolean(ws?.fullscreen); }).catch(() => {});
     if (state.prefs.appIconId !== 'blue-black') {
       void selectAppIcon(state.prefs.appIconId, false);
