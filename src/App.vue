@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, queuePostFlushCb, ref, shallowRef, watch } from 'vue';
 import {
   APP_ICON_VARIANTS, basename, clipboard, onAppMenu, onLaunch,
   quitApp, setAppMenu, showWindow, type AgentState,
@@ -11,7 +11,7 @@ import {
 } from '@kuaw/vue';
 import {
   Alert, AlertDialog, Badge, CommandPalette, ContextMenu, Empty, resolveDockDropZone,
-  SegmentedControl, Sortable, Spinner, Tag, ToastHost,
+  SegmentedControl, Sortable, Tag, ToastHost,
   UiButton, UiIcon, WindowTitlebar,
   type CommandItem, type DockZone, type UiMenuItem, type UiTone,
 } from '@kuaw/ui';
@@ -25,9 +25,10 @@ import RenameDialog from './RenameDialog.vue';
 import SettingsDialog from './SettingsDialog.vue';
 import { Sidebar } from './Sidebar.tsx';
 import { MainArea } from './SplitTree.tsx';
+import TabAppIcon, { type TabAppKind } from './TabAppIcon.vue';
 import { useKexKeys } from './keys.ts';
 import { placesOf } from './open.ts';
-import { agentPriorityRank, collectSessionPaneIds, createNexStore, stateDotClass, type AgentActivityItem, type NexWindow } from './store.ts';
+import { agentPriorityRank, collectSessionPaneIds, createNexStore, type AgentActivityItem, type NexWindow } from './store.ts';
 
 const vp = useViewport();
 const store = createNexStore();
@@ -35,6 +36,7 @@ const tabDropOver = shallowRef(false);
 const tabDockZone = shallowRef<DockZone | null>(null);
 const tabDockWidth = shallowRef(0);
 const tabDockHeight = shallowRef(0);
+const tabDragging = shallowRef(false);
 
 let mainAreaHandle: NodeHandle | null = null;
 let mainAreaRect: { x: number; y: number; width: number; height: number } | null = null;
@@ -47,11 +49,11 @@ function refreshMainAreaRect(): void {
 
 function resolveMainAreaRect(): { x: number; y: number; width: number; height: number } | null {
   if (mainAreaRect && mainAreaRect.width > 0 && mainAreaRect.height > 0) return mainAreaRect;
-  if (vp.width <= 0 || vp.height <= 38) return null;
-  const sideW = store.state.prefs.sidebarOpen && !vp.compact ? 241 : 0;
-  const topH = 38 + (store.state.findOpen && store.state.findIn === '' ? 36 : 0);
-  const width = vp.width - sideW;
-  const height = vp.height - topH;
+  if (vp.width <= 0 || vp.height <= 42) return null;
+  const sideW = store.state.prefs.sidebarOpen && !vp.compact ? 241 : 6;
+  const topH = 42 + (store.state.findOpen && store.state.findIn === '' ? 36 : 0);
+  const width = vp.width - sideW - 6;
+  const height = vp.height - topH - 6;
   return width > 40 && height > 40 ? { x: sideW, y: topH, width, height } : null;
 }
 
@@ -71,8 +73,13 @@ watch(
 
 function onTabItemDrag(win: NexWindow, e: DragEvent): void {
   if (e.phase === 0) {
+    tabDragging.value = true;
     refreshMainAreaRect();
     return;
+  }
+  if (e.phase === 2 || e.phase === 3) {
+    tabDragging.value = false;
+    void nextTick(() => syncTabPill(true));
   }
   if (e.phase === 3 || win.id === store.mainTab.value?.id) {
     if (tabDockZone.value !== null) tabDockZone.value = null;
@@ -90,8 +97,10 @@ function onTabItemDrag(win: NexWindow, e: DragEvent): void {
 }
 
 function onTabExternalDrop(win: NexWindow, e: DragEvent): boolean {
+  tabDragging.value = false;
   const rect = resolveMainAreaRect();
   tabDockZone.value = null;
+  void nextTick(() => syncTabPill(true));
   if (!rect || win.id === store.mainTab.value?.id) return false;
   const zone = resolveDockDropZone(rect, e.x, e.y);
   if (!zone) return false;
@@ -672,39 +681,173 @@ const sortedActivities = computed<AgentActivityItem[]>(() => {
 
 const totalBadges = computed(() => Math.max(store.totalUnreadAlerts.value, store.unreadActivityCount.value));
 const activeWindows = computed(() => store.activeSession.value?.windows.filter(w => !w.away) ?? []);
-const tabRefs = new Map<string, NodeHandle>();
-const tabXs = new Map<string, number>();
-const animTab = useAnimate();
+const isDarkTheme = computed(() => store.currentThemeObj.value.dark);
 
-function bindTabRef(id: string, el: unknown) {
+// ---------- 顶栏凹陷胶囊槽底层滑块 + 新建标签原地柔和淡入（前景文字零跳移、零回弹抖动） ----------
+interface TabPillGeom {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
+const tabTrackRef = ref<NodeHandle | null>(null);
+const tabPillRef = ref<NodeHandle | null>(null);
+const tabRefs = new Map<string, NodeHandle>();
+const tabBoxes = new Map<string, TabPillGeom>();
+const knownTabIds = new Set<string>();
+const tabPillReady = shallowRef(false);
+const tabPillGeom = shallowRef<TabPillGeom | null>(null);
+const anim = useAnimate();
+let lastPillGeom: TabPillGeom | null = null;
+let pillMeasuring = false;
+
+function tabMotionMs(base = 155): number {
+  const prof = store.state.prefs.motionProfile;
+  if (prof === 'off') return 0;
+  return prof === 'natural' ? Math.round(base * 1.3) : base;
+}
+
+function driveTabPill(box: TabPillGeom, mode: 'snap' | 'glide' | 'fade'): void {
+  const prev = lastPillGeom;
+  lastPillGeom = box;
+  tabPillGeom.value = box;
+  queuePostFlushCb(() => {
+    if (!tabPillRef.value) return;
+    if (mode === 'snap' || store.state.prefs.motionProfile === 'off') {
+      void anim(tabPillRef, {
+        from: { x: box.x, width: box.w, opacity: 1 },
+        to: { x: box.x, width: box.w, opacity: 1 },
+        duration: 0,
+        hold: true,
+        force: true,
+      });
+      return;
+    }
+    if (mode === 'fade') {
+      const dur = tabMotionMs(140);
+      void anim(tabPillRef, {
+        from: { x: box.x, width: box.w, opacity: 0.35 },
+        to: { x: box.x, width: box.w, opacity: 1 },
+        duration: dur,
+        easing: 'ease-out',
+        hold: true,
+      });
+      return;
+    }
+    const dur = prev ? tabMotionMs(155) : 0;
+    void anim(tabPillRef, {
+      from: { x: prev ? prev.x : box.x, width: prev ? prev.w : box.w, opacity: 1 },
+      to: { x: box.x, width: box.w, opacity: 1 },
+      fromCurrent: Boolean(prev),
+      duration: dur,
+      easing: 'ease-out',
+      hold: true,
+      force: dur === 0,
+    });
+  });
+}
+
+async function measureAllTabBoxes(): Promise<boolean> {
+  const tr = await tabTrackRef.value?.measure();
+  if (!tr || tr.width <= 0) return false;
+  const entries = [...tabRefs.entries()];
+  const measured = await Promise.all(entries.map(async ([id, hdl]) => [id, await hdl.measure()] as const));
+  tabBoxes.clear();
+  for (const [id, r] of measured) {
+    if (r && r.width > 0 && r.height > 0) {
+      tabBoxes.set(id, {
+        x: Math.round(r.x - tr.x),
+        y: Math.round(r.y - tr.y),
+        w: Math.round(r.width),
+        h: Math.round(r.height),
+      });
+    }
+  }
+  return tabBoxes.size > 0;
+}
+
+async function syncTabPill(snapActive: boolean, fadeActive = false): Promise<void> {
+  if (pillMeasuring) return;
+  pillMeasuring = true;
+  try {
+    const ok = await measureAllTabBoxes();
+    if (!ok) return;
+    const curId = store.mainTab.value?.id ?? '';
+    const hit = tabBoxes.get(curId);
+    if (hit) {
+      if (!tabPillReady.value) {
+        tabPillReady.value = true;
+        driveTabPill(hit, fadeActive ? 'fade' : 'snap');
+      } else if (fadeActive) {
+        driveTabPill(hit, 'fade');
+      } else if (snapActive) {
+        driveTabPill(hit, 'snap');
+      }
+    }
+  } finally {
+    pillMeasuring = false;
+  }
+}
+
+function bindTabRef(id: string, el: unknown): void {
   if (el && typeof (el as NodeHandle).measure === 'function') {
     const node = el as NodeHandle;
+    const isFresh = !knownTabIds.has(id);
+    knownTabIds.add(id);
     tabRefs.set(id, node);
-    void node.measure().then(r => { if (r) tabXs.set(id, r.x); });
+    if (isFresh && store.state.ready && store.state.prefs.motionProfile !== 'off' && activeWindows.value.length > 1) {
+      queuePostFlushCb(() => {
+        void anim(node, {
+          from: { opacity: 0, scale: 0.95 },
+          to: { opacity: 1, scale: 1 },
+          duration: tabMotionMs(145),
+          easing: 'ease-out',
+        });
+      });
+    }
   } else {
     tabRefs.delete(id);
+    tabBoxes.delete(id);
   }
 }
 
 watch(
+  () => activeWindows.value.map(w => w.id).join(','),
+  (nowList, oldList) => {
+    const nowIds = nowList ? nowList.split(',') : [];
+    const oldIds = oldList ? oldList.split(',') : [];
+    if (!store.state.ready) {
+      for (const id of nowIds) knownTabIds.add(id);
+    }
+    const addedNew = store.state.ready && nowIds.length > oldIds.length;
+    void nextTick(() => syncTabPill(!addedNew, addedNew));
+  },
+  { immediate: true },
+);
+
+watch(
   () => store.mainTab.value?.id ?? '',
   (nowId, oldId) => {
-    if (!nowId || !oldId || nowId === oldId || store.state.prefs.motionProfile === 'off' || activeWindows.value.length < 2) return;
-    const fromX = tabXs.get(oldId) ?? null;
-    void nextTick(async () => {
-      for (const [id, n] of tabRefs) {
-        void n.measure().then(r => { if (r) tabXs.set(id, r.x); });
-      }
-      const target = tabRefs.get(nowId);
-      const rect = await target?.measure();
-      if (rect) tabXs.set(nowId, rect.x);
-      if (target && rect && fromX !== null && Math.abs(fromX - rect.x) > 2) {
-        const delta = Math.max(-180, Math.min(180, fromX - rect.x));
-        void animTab(target, { from: { x: delta }, to: { x: 0 }, duration: 185, easing: 'spring' });
-      }
-    });
+    if (!nowId || nowId === oldId) return;
+    const cached = tabBoxes.get(nowId);
+    if (cached && tabPillReady.value && oldId && tabBoxes.has(oldId)) {
+      driveTabPill(cached, 'glide');
+      void nextTick(() => syncTabPill(false));
+    } else {
+      void nextTick(() => syncTabPill(false, true));
+    }
   },
-  { flush: 'post' },
+);
+
+watch(
+  () => store.activeSession.value?.id ?? '',
+  () => {
+    tabPillReady.value = false;
+    lastPillGeom = null;
+    for (const w of activeWindows.value) knownTabIds.add(w.id);
+    void nextTick(() => syncTabPill(true));
+  },
 );
 
 const tabMenu = (win: NexWindow): UiMenuItem[] => [
@@ -720,6 +863,55 @@ const tabMenu = (win: NexWindow): UiMenuItem[] => [
   { separator: true },
   { id: 'close', label: '关闭标签', icon: 'trash', danger: true, onSelect: () => { void store.requestCloseWindow(win.id, 'ui'); } },
 ];
+
+function tabPaneCount(win: NexWindow): number {
+  return collectPaneIds(win.root).length;
+}
+
+function detectPaneAgentKind(paneId: number): TabAppKind {
+  if (paneId < 0) {
+    const pv = store.state.previews[paneId];
+    return pv?.mode === 'diff' ? 'diff' : 'doc';
+  }
+  const snap = store.state.panes[paneId];
+  if (!snap) return 'terminal';
+  const hay = `${snap.agentName} ${snap.foreground?.argv?.[0] ?? ''} ${snap.title}`.toLowerCase();
+  if (hay.includes('claude')) return 'claude';
+  if (hay.includes('codex')) return 'codex';
+  if (hay.includes('gemini')) return 'gemini';
+  return 'terminal';
+}
+
+function tabAppKind(win: NexWindow): TabAppKind {
+  const primary = detectPaneAgentKind(win.activePaneId);
+  if (primary !== 'terminal') return primary;
+  for (const pid of collectPaneIds(win.root)) {
+    const k = detectPaneAgentKind(pid);
+    if (k !== 'terminal') return k;
+  }
+  return 'terminal';
+}
+
+function tabDisplayLabel(win: NexWindow): string {
+  if (win.activePaneId < 0) {
+    return store.state.previews[win.activePaneId]?.title || win.name;
+  }
+  const snap = store.state.panes[win.activePaneId];
+  const cwdBase = basename(snap?.cwd ?? '');
+  const isDefaultName =
+    win.name === 'workspace' ||
+    (cwdBase !== '' && win.name === cwdBase) ||
+    /^(窗口|终端)\s+\d+$/.test(win.name);
+  if (!isDefaultName) return win.name;
+  const liveTitle = snap?.title?.trim() ?? '';
+  if (liveTitle && liveTitle !== 'workspace') return liveTitle;
+  return cwdBase || win.name;
+}
+
+watch(
+  () => activeWindows.value.map(w => `${w.id}:${tabDisplayLabel(w)}:${tabFirstPort(w)}`).join('|'),
+  () => { void nextTick(() => syncTabPill(true)); },
+);
 
 function tabState(win: NexWindow): AgentState {
   if (win.id === store.mainTab.value?.id) return 'idle';
@@ -741,39 +933,75 @@ function tabFirstPort(win: NexWindow): number {
 </script>
 
 <template>
-  <View class="col grow bg-surface" @keydown="onKeydown">
-    <!-- 沉浸式跨平台原生标题栏（macOS hiddenInset 红绿灯自动避让 + 拖拽空白移动窗口 + 双击缩放 + 无边框三键） -->
+  <View class="col grow bg-chromeBg" @keydown="onKeydown">
+    <!-- 沉浸式跨平台原生顶栏（对标 Nex / Rex：无底部分割硬线、左侧双工作区切换按钮、凹陷连续胶囊标签槽与 20×20 应用瓷贴） -->
     <WindowTitlebar
       :titlebar-style="store.state.prefs.titlebarStyle"
       :fullscreen="store.state.isFullscreen"
-      :height="38"
-      class="bg-surface border-0"
+      :height="42"
+      :bordered="false"
+      class="bg-chromeBg"
     >
       <template #left>
-        <Tooltip :content="`切换会话侧边栏 (${store.shortcutFor('view.sidebar')})`">
-          <View
-            role="button"
-            aria-label="切换左侧会话栏"
-            class="row items-center justify-center w-28 h-28 rounded-6"
-            hover-class="bg-control"
-            active-class="bg-select"
-            @click="() => { store.state.prefs.sidebarOpen = !store.state.prefs.sidebarOpen; store.savePrefs(); }"
-          >
-            <UiIcon name="panelLeft" :size="14" class="text-muted" />
-          </View>
-        </Tooltip>
+        <View class="row items-center gap-4 mr-4">
+          <Tooltip :content="`切换会话侧边栏 (${store.shortcutFor('view.sidebar')})`">
+            <View
+              role="button"
+              aria-label="切换左侧会话栏"
+              class="row items-center justify-center w-28 h-28 rounded-7"
+              hover-class="bg-tabTrack"
+              active-class="bg-select"
+              @click="() => { store.state.prefs.sidebarOpen = !store.state.prefs.sidebarOpen; store.savePrefs(); }"
+            >
+              <UiIcon name="panelLeft" :size="15" class="text-muted" />
+            </View>
+          </Tooltip>
 
-        <!-- 当前会话下的窗口标签栏（Session -> Window Tabs；支持水平拖拽排序、向下拖入主工作区五向分屏停靠，以及外部目录拖入开页） -->
+          <Tooltip :content="`快速切换会话与窗口 (${store.shortcutFor('session.switcher')})`">
+            <View
+              role="button"
+              aria-label="快速切换会话与窗口"
+              class="row items-center justify-center w-28 h-28 rounded-7"
+              hover-class="bg-tabTrack"
+              active-class="bg-select"
+              @click="() => { store.state.switcherOpen = true; }"
+            >
+              <UiIcon name="layers" :size="15" class="text-muted" />
+            </View>
+          </Tooltip>
+        </View>
+
+        <!-- 连续凹陷胶囊槽标签栏（Session -> Window Tabs；支持拖拽排序、向下拖入五向分屏停靠及外部文件夹拖入开页） -->
         <View
-          :class="`row items-center gap-4 rounded-6 px-2 ${tabDropOver ? 'bg-select border-1 border-accent' : ''}`"
+          :class="`row items-center gap-6 ${tabDropOver ? 'rounded-16 bg-select border-1 border-accent px-2' : ''}`"
           @file-drag-over="tabDropOver = true"
           @file-drag-leave="tabDropOver = false"
           @file-drop="ev => { tabDropOver = false; void store.dropPathsToWindowBar(ev.paths); }"
         >
-          <View class="row items-center gap-4">
+          <View
+            ref="tabTrackRef"
+            class="relative row items-center p-2 rounded-16 bg-tabTrack"
+            :style="{ height: 32 }"
+          >
+            <!-- 独立底层活跃标签白/亮色胶囊滑块（前景图标与标题静止不动，零文字瞬移、零跳弹） -->
+            <View
+              v-if="tabPillReady && !tabDragging && tabPillGeom"
+              ref="tabPillRef"
+              aria-hidden
+              class="absolute rounded-14 bg-tabActive border-1 border-tabActiveLine shadow-sm"
+              :style="{
+                left: 0,
+                top: tabPillGeom.y,
+                width: tabPillGeom.w,
+                height: tabPillGeom.h,
+                zIndex: 0,
+              }"
+            />
+
             <Sortable
               direction="row"
-              class="items-center gap-4"
+              class="items-center gap-2"
+              :style="{ zIndex: 1 }"
               :items="activeWindows"
               :item-key="w => w.id"
               :disabled="activeWindows.length < 2"
@@ -787,16 +1015,27 @@ function tabFirstPort(win: NexWindow): number {
                     :ref="el => bindTabRef(win.id, el)"
                     role="button"
                     :aria-label="`标签 ${win.name}`"
-                    :class="`row items-center gap-6 px-10 h-26 rounded-6 ${activeWindows.length > 1 && win.id === store.mainTab.value?.id ? 'bg-control' : ''}`"
-                    hover-class="bg-control"
-                    active-class="bg-select"
+                    :class="`row items-center gap-7 pl-5 pr-10 h-28 rounded-14 ${
+                      (!tabPillReady || tabDragging) && win.id === store.mainTab.value?.id
+                        ? 'bg-tabActive border-1 border-tabActiveLine shadow-sm'
+                        : ''
+                    }`"
+                    :hover-class="win.id === store.mainTab.value?.id ? undefined : 'text-text'"
                     @click="store.focusWindow(win.id)"
                   >
-                    <Spinner v-if="tabState(win) === 'working'" :size="11" />
-                    <View v-else-if="stateDotClass(tabState(win))" :class="`w-7 h-7 rounded-4 ${stateDotClass(tabState(win))}`" />
+                    <TabAppIcon
+                      :kind="tabAppKind(win)"
+                      :pane-count="tabPaneCount(win)"
+                      :agent-state="tabState(win)"
+                      :dark-theme="isDarkTheme"
+                    />
                     <UiIcon v-if="win.muted" name="bellOff" :size="11" class="text-muted" />
-                    <Text :class="`text-12 ${win.id === store.mainTab.value?.id ? 'text-text' : 'text-muted'} ellipsis max-w-160`">
-                      {{ win.name }}
+                    <Text
+                      :class="`text-12 ${
+                        win.id === store.mainTab.value?.id ? 'bold text-text' : 'text-muted'
+                      } ellipsis max-w-176`"
+                    >
+                      {{ tabDisplayLabel(win) }}
                     </Text>
                     <Tag
                       v-if="tabFirstPort(win) > 0"
@@ -809,8 +1048,8 @@ function tabFirstPort(win: NexWindow): number {
                       v-if="activeWindows.length > 1 && win.id === store.mainTab.value?.id"
                       role="button"
                       :aria-label="`关闭标签 ${win.name}`"
-                      class="row items-center justify-center w-16 h-16 rounded-3"
-                      hover-class="bg-panel"
+                      class="row items-center justify-center w-16 h-16 rounded-8"
+                      hover-class="bg-tabTrack"
                       active-class="bg-dangerBg"
                       @click="(e) => { e.stopPropagation(); void store.requestCloseWindow(win.id, 'ui'); }"
                     >
@@ -820,20 +1059,20 @@ function tabFirstPort(win: NexWindow): number {
                 </ContextMenu>
               </template>
             </Sortable>
-
-            <Tooltip :content="`在此会话新建窗口标签 (${store.shortcutFor('window.new')}，支持拖入文件夹)`">
-              <View
-                role="button"
-                aria-label="新建窗口标签"
-                class="row items-center justify-center w-26 h-26 rounded-6"
-                hover-class="bg-control"
-                active-class="bg-select"
-                @click="() => { void store.createWindow(); }"
-              >
-                <UiIcon name="plus" :size="13" class="text-muted" />
-              </View>
-            </Tooltip>
           </View>
+
+          <Tooltip :content="`在此会话新建窗口标签 (${store.shortcutFor('window.new')}，支持拖入文件夹)`">
+            <View
+              role="button"
+              aria-label="新建窗口标签"
+              class="row items-center justify-center w-28 h-28 rounded-14"
+              hover-class="bg-tabTrack"
+              active-class="bg-select"
+              @click="() => { void store.createWindow(); }"
+            >
+              <UiIcon name="plus" :size="13" class="text-muted" />
+            </View>
+          </Tooltip>
         </View>
       </template>
 
@@ -842,9 +1081,9 @@ function tabFirstPort(win: NexWindow): number {
           <View
             role="button"
             aria-label="活跃监听端口"
-            class="row items-center gap-4 px-7 h-26 rounded-6 bg-control"
+            class="row items-center gap-4 px-8 h-26 rounded-13 bg-tabTrack"
             hover-class="bg-select"
-            active-class="bg-panel"
+            active-class="bg-tabActive"
             @click="store.state.diagnosticsOpen = true"
           >
             <UiIcon name="activity" :size="12" class="text-success" />
@@ -856,9 +1095,9 @@ function tabFirstPort(win: NexWindow): number {
           <View
             role="button"
             aria-label="跳至待处理智能体窗格"
-            class="row items-center gap-4 px-8 h-26 rounded-6 bg-select border-1 border-accent"
-            hover-class="bg-control"
-            active-class="bg-panel"
+            class="row items-center gap-4 px-8 h-26 rounded-13 bg-select border-1 border-accent"
+            hover-class="bg-tabTrack"
+            active-class="bg-tabActive"
             @click="() => store.jumpToUrgentPane()"
           >
             <UiIcon name="bot" :size="12" class="text-warning" />
@@ -872,12 +1111,12 @@ function tabFirstPort(win: NexWindow): number {
             <View
               role="button"
               aria-label="智能体活动通知中心"
-              class="row items-center gap-4 px-8 h-28 rounded-6"
-              hover-class="bg-control"
+              class="row items-center gap-4 px-8 h-28 rounded-7"
+              hover-class="bg-tabTrack"
               active-class="bg-select"
               @click="toggle"
             >
-              <UiIcon name="bell" :size="13" :class="totalBadges > 0 ? 'text-warning' : 'text-muted'" />
+              <UiIcon name="bell" :size="14" :class="totalBadges > 0 ? 'text-warning' : 'text-muted'" />
               <Text v-if="totalBadges > 0" class="text-11 mono bold text-warning">{{ totalBadges }}</Text>
             </View>
           </template>
@@ -938,8 +1177,8 @@ function tabFirstPort(win: NexWindow): number {
           <View
             role="button"
             aria-label="打开运行时与监听端口诊断"
-            class="row items-center justify-center w-28 h-28 rounded-6"
-            hover-class="bg-control"
+            class="row items-center justify-center w-28 h-28 rounded-7"
+            hover-class="bg-tabTrack"
             active-class="bg-select"
             @click="store.state.diagnosticsOpen = true"
           >
@@ -951,8 +1190,8 @@ function tabFirstPort(win: NexWindow): number {
           <View
             role="button"
             aria-label="打开偏好设置"
-            class="row items-center justify-center w-28 h-28 rounded-6"
-            hover-class="bg-control"
+            class="row items-center justify-center w-28 h-28 rounded-7"
+            hover-class="bg-tabTrack"
             active-class="bg-select"
             @click="store.state.settingsOpen = true"
           >
@@ -965,7 +1204,7 @@ function tabFirstPort(win: NexWindow): number {
     <FindBar :store="store" me="" />
 
     <!-- 启动异常横幅 -->
-    <View v-if="store.state.bootError" class="p-12">
+    <View v-if="store.state.bootError" class="px-12 pb-8">
       <Alert
         tone="danger"
         title="原生 PTY 扩展初始化失败"
@@ -973,7 +1212,7 @@ function tabFirstPort(win: NexWindow): number {
       />
     </View>
 
-    <!-- 主工作区：可折叠左侧会话栏 + 当前窗口递归分屏树 -->
+    <!-- 主工作区：左侧一体式外壳会话栏 + 内嵌圆角工作区卡片框架（对标 Nex / Safari 沉浸式卡片边缘） -->
     <View class="col grow">
       <Split
         v-if="store.state.prefs.sidebarOpen && !vp.compact"
@@ -982,7 +1221,7 @@ function tabFirstPort(win: NexWindow): number {
         :min="184"
         :min-second="360"
         :bar-size="1"
-        bar-class="bg-surface"
+        bar-class="bg-chromeBg"
         persist-key="nex-sidebar-width"
         class="grow"
       >
@@ -990,23 +1229,26 @@ function tabFirstPort(win: NexWindow): number {
           <Sidebar :store="store" />
         </template>
         <template #second>
-          <MainArea
-            :store="store"
-            :external-drop-zone="tabDockZone"
-            :external-drop-width="tabDockWidth"
-            :external-drop-height="tabDockHeight"
-            :on-bind-area="bindMainArea"
-          />
+          <View class="col grow mr-6 mb-6 rounded-10 border-1 border-line bg-termBg">
+            <MainArea
+              :store="store"
+              :external-drop-zone="tabDockZone"
+              :external-drop-width="tabDockWidth"
+              :external-drop-height="tabDockHeight"
+              :on-bind-area="bindMainArea"
+            />
+          </View>
         </template>
       </Split>
-      <MainArea
-        v-else
-        :store="store"
-        :external-drop-zone="tabDockZone"
-        :external-drop-width="tabDockWidth"
-        :external-drop-height="tabDockHeight"
-        :on-bind-area="bindMainArea"
-      />
+      <View v-else class="col grow mx-6 mb-6 rounded-10 border-1 border-line bg-termBg">
+        <MainArea
+          :store="store"
+          :external-drop-zone="tabDockZone"
+          :external-drop-width="tabDockWidth"
+          :external-drop-height="tabDockHeight"
+          :on-bind-area="bindMainArea"
+        />
+      </View>
     </View>
 
     <KeyHud :store="store" me="" />

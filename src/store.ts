@@ -316,6 +316,7 @@ export function createNexStore() {
     const targetId = state.previewThemeId || state.prefs.themeId;
     return allThemes.value.find(t => t.id === targetId) ?? BUILTIN_THEMES[0]!;
   });
+  applyNexTheme(currentThemeObj.value);
 
   const activeSession = computed<NexSession | undefined>(() =>
     state.sessions.find(s => s.id === state.activeSessionId) ?? state.sessions[0],

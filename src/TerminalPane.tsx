@@ -36,7 +36,9 @@ export const TerminalPane = defineComponent({
     onMounted(take);
     watch([active, covered], take);
     watch(() => st.findOpen, open => { if (!open) take(); });
-    watch(() => st.keyMode, m => { if (p.store.activePaneId.value === p.paneId) void pty.holdKeys(p.paneId, m !== ''); }, { flush: 'sync' });
+    watch(() => st.keyMode !== '' || covered.value, hold => {
+      if (p.store.activePaneId.value === p.paneId) void pty.holdKeys(p.paneId, hold);
+    }, { flush: 'sync' });
 
     const on = (fn: () => void) => () => { p.store.focusPane(p.paneId); fn(); };
     const menu = (): UiMenuItem[] => {

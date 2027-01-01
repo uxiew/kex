@@ -219,6 +219,10 @@ function slugId(name: string): string {
 /** 把主题应用到界面。终端自己的配色由 <Terminal> 的 theme 属性给 */
 export function applyNexTheme(theme: NexTheme): void {
   const key = `nex:${theme.id}`;
+  const chromeBg = theme.dark ? theme.surface : '#eceef2';
+  const tabTrack = theme.dark ? shiftLum(theme.surface, 13) : '#dde1e8';
+  const tabActive = theme.dark ? shiftLum(theme.panel, 12) : '#ffffff';
+  const tabActiveLine = theme.dark ? shiftLum(theme.line, 8) : '#d5dae2';
   defineTheme(key, {
     ...(theme.dark ? UI_DARK_TOKENS : UI_LIGHT_TOKENS),
     text: theme.foreground,
@@ -231,6 +235,10 @@ export function applyNexTheme(theme: NexTheme): void {
     accent: theme.accent,
     select: theme.selection,
     termBg: theme.background,
+    chromeBg,
+    tabTrack,
+    tabActive,
+    tabActiveLine,
   });
   setTheme(key);
   syncKuavNexTheme(theme);

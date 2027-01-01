@@ -448,23 +448,48 @@ await buildHost();
     uiDiag.some(s => s.includes('Ctrl+B I'));
   const v05Ok = livePort > 0 && portsQuiet.includes(String(livePort)) && skillsInstalledOk &&
     kuavDiagOk &&
-    uiDiag.some(s => s.includes('v0.7.0')) &&
+    uiDiag.some(s => s.includes('v0.7.1')) &&
     uiDiag.some(s => s.includes('95ms 弹簧跟随')) &&
     uiDiag.some(s => s.includes('Split（双栏并排 + 词级 LCS）')) &&
     uiDiag.some(s => s.includes('Comfortable')) &&
     uiDiag.some(s => s.includes(`:${livePort}`));
   await h3.cmd('key Escape');
-  await h3.cmd('wait 120');
+  await h3.cmd('wait 240');
+
+  // v0.7.1 Nex 风格顶栏 layers 快速切换按钮与偏好设置 Tabs 柔和无跳移切换闭环
+  const layersBtn = ((await h3.cmd('axtree')).items ?? []).find(x => x.label === '快速切换会话与窗口');
+  let switcherBtnOk = false;
+  if (layersBtn && layersBtn.y < 38) {
+    await h3.cmd(`multiclick 1 ${Math.round(layersBtn.x + layersBtn.w / 2)} ${Math.round(layersBtn.y + layersBtn.h / 2)}`);
+    await h3.cmd('wait 180');
+    switcherBtnOk = (await h3.text()).some(s => s.includes('活跃终端会话'));
+    await h3.cmd('key Escape');
+    await h3.cmd('wait 200');
+  }
+  const settingsBtn = ((await h3.cmd('axtree')).items ?? []).find(x => x.label === '打开偏好设置');
+  if (settingsBtn) {
+    await h3.cmd(`multiclick 1 ${Math.round(settingsBtn.x + settingsBtn.w / 2)} ${Math.round(settingsBtn.y + settingsBtn.h / 2)}`);
+  }
+  await h3.cmd('wait 200');
+  await h3.cmd('click 交互、恢复与 rex 控制面');
+  await h3.cmd('wait 160');
+  const tab2Ok = (await h3.text()).some(s => s.includes('默认 Shell 路径'));
+  await h3.cmd('click 快捷键录制');
+  await h3.cmd('wait 160');
+  const tab3Ok = (await h3.text()).some(s => s.includes('点击支持录制的条目后直接按下新组合键'));
+  await h3.cmd('key Escape');
+  await h3.cmd('wait 160');
+  const settingsTabsOk = switcherBtnOk && tab2Ok && tab3Ok;
 
   const dump3 = await h3.cmd('dump');
   await h3.quit();
 
   assertGate(
-    'Kex v0.7.0 高频工作流、@kuaw/ui DiffView 双栏切换、标签五向拖拽停靠、120Hz 光标弹簧遥测、实时端口诊断与技能安装（ASan + UBSan）全通过',
+    'Kex v0.7.1 高频工作流、Nex 顶栏胶囊槽、偏好设置柔和 Tabs 切换、@kuaw/ui DiffView 双栏切换、标签五向拖拽停靠与实时端口诊断（ASan + UBSan）全通过',
     skillOut.includes('kex-terminal-orchestration') &&
-      renamedOk && survivedFirstClose && warnShown && closedOnSecond && reopenedOk && focusAfterJump && previewOk && dockTabOk && v05Ok &&
+      renamedOk && survivedFirstClose && warnShown && closedOnSecond && reopenedOk && focusAfterJump && previewOk && dockTabOk && v05Ok && settingsTabsOk &&
       dump3.rejects === 0 && h3.err === '',
-    { skillOk: skillOut.includes('kex-terminal-orchestration'), renamedOk, survivedFirstClose, warnShown, closedOnSecond, reopenedOk, focusAfterJump, previewOk, dockTabOk, livePort, portsQuiet, skillsInstalledOk, v05Ok, uiDiagSample: uiDiag.slice(-25), rejects: dump3.rejects, err: h3.err },
+    { skillOk: skillOut.includes('kex-terminal-orchestration'), renamedOk, survivedFirstClose, warnShown, closedOnSecond, reopenedOk, focusAfterJump, previewOk, dockTabOk, livePort, portsQuiet, skillsInstalledOk, v05Ok, switcherBtnOk, tab2Ok, tab3Ok, uiDiagSample: uiDiag.slice(-25), rejects: dump3.rejects, err: h3.err },
   );
 }
 
