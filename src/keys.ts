@@ -113,6 +113,7 @@ export function useKexKeys(store: NexStore, me: string) {
       else if (low === 'p') store.cycleWindow(-1);
       else if (low === 'w') store.toggleAway();
       else if (low === 'z') store.toggleZoom();
+      else if (low === 'f') store.toggleFloatPane();
       else if (low === 'x') void store.requestClosePane(store.activePaneId.value, 'key');
       else if (low === 'r') st.keyMode = 'resize';
       else if (low === 'u') store.jumpToUrgentPane();

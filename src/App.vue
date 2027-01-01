@@ -5,38 +5,44 @@ import {
   quitApp, setAppMenu, showWindow, type AgentState,
 } from '@kuaw/native';
 import {
-  Popover, ScrollView, Split, Text, Tooltip,
+  Input, Overlay, Popover, ScrollView, Split, Text, Tooltip,
   useAnimate, useTray, useViewport, useWindowPersist, View,
-  type DragEvent, type NodeHandle,
+  type DragEvent, type InputHandle, type NodeHandle,
 } from '@kuaw/vue';
 import {
-  Alert, AlertDialog, Badge, CommandPalette, ContextMenu, Empty, resolveDockDropZone,
-  SegmentedControl, Sortable, Tag, ToastHost,
+  Alert, AlertDialog, Badge, CommandPalette, ContextMenu, Empty, Kbd,
+  SegmentedControl, Separator, Sortable, Tag, ToastHost,
   UiButton, UiIcon, WindowTitlebar,
-  type CommandItem, type DockZone, type UiMenuItem, type UiTone,
+  type CommandItem, type UiMenuItem, type UiTone,
 } from '@kuaw/ui';
 import { AwayWindow } from './AwayWindow.tsx';
 import DiagnosticsSheet from './DiagnosticsSheet.vue';
 import FindBar from './FindBar.vue';
 import KeyHud from './KeyHud.vue';
-import { collectPaneIds } from './layout.ts';
 import PasteConfirmDialog from './PasteConfirmDialog.vue';
 import RenameDialog from './RenameDialog.vue';
 import SettingsDialog from './SettingsDialog.vue';
 import { Sidebar } from './Sidebar.tsx';
-import { MainArea } from './SplitTree.tsx';
+import { MainArea, type MainAreaHandle } from './SplitTree.tsx';
 import TabAppIcon, { type TabAppKind } from './TabAppIcon.vue';
 import { useKexKeys } from './keys.ts';
 import { placesOf } from './open.ts';
-import { agentPriorityRank, collectSessionPaneIds, createNexStore, type AgentActivityItem, type NexWindow } from './store.ts';
+import { agentPriorityRank, collectSessionPaneIds, collectWindowPaneIds, createNexStore, type AgentActivityItem, type NexWindow } from './store.ts';
 
 const vp = useViewport();
 const store = createNexStore();
 const tabDropOver = shallowRef(false);
-const tabDockZone = shallowRef<DockZone | null>(null);
-const tabDockWidth = shallowRef(0);
-const tabDockHeight = shallowRef(0);
 const tabDragging = shallowRef(false);
+const panePromotingToTab = shallowRef(false);
+const externalTabPointer = shallowRef<{ readonly x: number; readonly y: number; readonly sourceWinId: string } | null>(null);
+const mainAreaCompRef = ref<MainAreaHandle | null>(null);
+const commandAnchored = shallowRef(false);
+const switcherQuery = shallowRef('');
+const switcherFilterInput = ref<InputHandle | null>(null);
+const remoteHostOpen = shallowRef(false);
+const remoteHostTarget = shallowRef('');
+const remoteHostInput = ref<InputHandle | null>(null);
+const activityFilterQuery = shallowRef('');
 
 let mainAreaHandle: NodeHandle | null = null;
 let mainAreaRect: { x: number; y: number; width: number; height: number } | null = null;
@@ -74,37 +80,40 @@ watch(
 function onTabItemDrag(win: NexWindow, e: DragEvent): void {
   if (e.phase === 0) {
     tabDragging.value = true;
+    externalTabPointer.value = null;
     refreshMainAreaRect();
     return;
   }
   if (e.phase === 2 || e.phase === 3) {
     tabDragging.value = false;
+    externalTabPointer.value = null;
     syncTabPill('snap');
-  }
-  if (e.phase === 3 || win.id === store.mainTab.value?.id) {
-    if (tabDockZone.value !== null) tabDockZone.value = null;
     return;
   }
-  refreshMainAreaRect();
-  const rect = resolveMainAreaRect();
-  if (!rect) return;
-  const zone = resolveDockDropZone(rect, e.x, e.y);
-  if (tabDockZone.value !== zone) {
-    tabDockZone.value = zone;
-    tabDockWidth.value = rect.width;
-    tabDockHeight.value = rect.height;
+  // 对标 rex01.mp4 (t=13.9s->14.0s)：即便拖拽的是当前活跃标签，只要向下拖离顶栏且会话内还有兄弟标签，立即在底层切换到兄弟标签并展示蓝色磁吸落点预览
+  if (e.y <= 48 || activeWindows.value.length < 2) {
+    if (externalTabPointer.value !== null) externalTabPointer.value = null;
+    return;
   }
+  if (win.id === store.mainTab.value?.id) {
+    const sibling = activeWindows.value.find(w => w.id !== win.id);
+    if (!sibling) return;
+    store.focusWindow(sibling.id);
+  }
+  externalTabPointer.value = { x: e.x, y: e.y, sourceWinId: win.id };
 }
 
 function onTabExternalDrop(win: NexWindow, e: DragEvent): boolean {
   tabDragging.value = false;
-  const rect = resolveMainAreaRect();
-  tabDockZone.value = null;
+  externalTabPointer.value = null;
   syncTabPill('snap');
-  if (!rect || win.id === store.mainTab.value?.id) return false;
-  const zone = resolveDockDropZone(rect, e.x, e.y);
-  if (!zone) return false;
-  return store.dockWindowIntoMain(win.id, zone);
+  if (e.y <= 48 || activeWindows.value.length < 2) return false;
+  if (win.id === store.mainTab.value?.id) {
+    const sibling = activeWindows.value.find(w => w.id !== win.id);
+    if (!sibling) return false;
+    store.focusWindow(sibling.id);
+  }
+  return Boolean(mainAreaCompRef.value?.commitExternalTabDrop(win.id, e.x, e.y));
 }
 
 useWindowPersist({ appName: 'kex' });
@@ -393,6 +402,38 @@ const commandItems = computed<CommandItem[]>(() => {
       onSelect: () => { store.state.keyMode = 'resize'; },
     },
     {
+      id: 'cmd.floatPane',
+      group: '会话与分屏',
+      label: 'Float / Dock Active Pane: 弹出为画中画悬浮窗格 (PiP) 或归位平铺',
+      icon: 'copy',
+      shortcut: 'Ctrl+B F',
+      keywords: ['float', 'pip', 'overlay', 'dock', 'pane'],
+      onSelect: () => { store.toggleFloatPane(); },
+    },
+    {
+      id: 'cmd.promotePaneToTab',
+      group: '会话与分屏',
+      label: 'Promote Pane to Tab: 将当前分屏/悬浮窗格提升为独立顶部标签页',
+      icon: 'arrowUp',
+      keywords: ['promote', 'tab', 'extract', 'pane'],
+      onSelect: () => {
+        const w = store.activeWindow.value;
+        if (w) store.promotePaneToTab(w.id, w.activePaneId);
+      },
+    },
+    {
+      id: 'cmd.remoteHost',
+      group: '会话与分屏',
+      label: 'Add Remote Host...: 通过 SSH 连接远程主机并创建会话',
+      icon: 'globe',
+      keywords: ['ssh', 'remote', 'host', 'server', 'connect'],
+      onSelect: () => {
+        store.state.switcherOpen = true;
+        remoteHostOpen.value = true;
+        void nextTick(() => remoteHostInput.value?.focus());
+      },
+    },
+    {
       id: 'cmd.zoomPane',
       group: '会话与分屏',
       label: 'Toggle Pane Zoom: 最大化 / 还原当前分屏',
@@ -614,41 +655,72 @@ function handleCommandPreview(item: CommandItem | null) {
   }
 }
 
-const switcherItems = computed<CommandItem[]>(() => {
-  const out: CommandItem[] = [];
-  store.state.sessions.forEach((sess, sIdx) => {
-    const sIds = collectSessionPaneIds(sess);
-    const activeWin = sess.windows.find(w => w.id === sess.activeWindowId) ?? sess.windows[0];
-    const snap = activeWin && activeWin.activePaneId > 0 ? store.state.panes[activeWin.activePaneId] : undefined;
-    const prev = activeWin && activeWin.activePaneId < 0 ? store.state.previews[activeWin.activePaneId] : undefined;
-    out.push({
-      id: `sess:${sess.id}`,
-      group: '活跃终端会话 (Session)',
-      label: `${sIdx + 1}. ${sess.name}`,
-      subtitle: prev ? `预览 · ${prev.title}` : snap?.cwd ? `${basename(snap.cwd)}${snap.gitBranch ? ` · ${snap.gitBranch}` : ''}` : undefined,
-      icon: 'folder',
-      badge: `${sess.windows.length} 页 · ${sIds.length} 窗`,
-      keywords: [sess.name, snap?.cwd ?? '', snap?.gitBranch ?? '', snap?.agentName ?? '', prev?.title ?? ''],
-      onSelect: () => store.focusSession(sess.id),
-    });
-    sess.windows.forEach((win, wIdx) => {
-      const wIds = collectPaneIds(win.root);
-      const wSnap = win.activePaneId > 0 ? store.state.panes[win.activePaneId] : undefined;
-      const wPrev = win.activePaneId < 0 ? store.state.previews[win.activePaneId] : undefined;
-      out.push({
-        id: `win:${win.id}`,
-        group: `窗口标签 (${sess.name})`,
-        label: `${sess.name} / ${wIdx + 1}. ${win.name}`,
-        subtitle: wPrev ? `预览 · ${wPrev.title}` : wSnap?.cwd ? `${basename(wSnap.cwd)}${wSnap.gitBranch ? ` · ${wSnap.gitBranch}` : ''}` : undefined,
-        icon: wPrev ? (wPrev.mode === 'diff' ? 'gitBranch' : 'fileCode') : 'terminal',
-        badge: win.away ? '单独窗口' : `${wIds.length} 窗`,
-        keywords: [sess.name, win.name, wSnap?.cwd ?? '', wSnap?.gitBranch ?? '', wPrev?.title ?? ''],
-        onSelect: () => store.revealPane(win.activePaneId),
-      });
+watch(
+  () => store.state.switcherOpen,
+  open => {
+    if (open) {
+      switcherQuery.value = '';
+      void nextTick(() => switcherFilterInput.value?.focus());
+    } else {
+      remoteHostOpen.value = false;
+      remoteHostTarget.value = '';
+    }
+  },
+);
+
+watch(
+  () => store.state.commandOpen,
+  open => {
+    if (!open) commandAnchored.value = false;
+  },
+);
+
+const filteredSwitcherSessions = computed(() => {
+  const q = switcherQuery.value.trim().toLowerCase();
+  if (!q) return store.state.sessions;
+  return store.state.sessions.filter(sess => {
+    if (sess.name.toLowerCase().includes(q)) return true;
+    return sess.windows.some(w => {
+      const snap = w.activePaneId > 0 ? store.state.panes[w.activePaneId] : undefined;
+      return w.name.toLowerCase().includes(q) || (snap?.cwd ?? '').toLowerCase().includes(q) || (snap?.gitBranch ?? '').toLowerCase().includes(q);
     });
   });
-  return out;
 });
+
+async function submitSwitcherEnter(): Promise<void> {
+  const q = switcherQuery.value.trim();
+  const hits = filteredSwitcherSessions.value;
+  if (hits.length > 0 && (!q || hits[0]!.name.toLowerCase() === q.toLowerCase())) {
+    store.focusSession(hits[0]!.id);
+    store.state.switcherOpen = false;
+    return;
+  }
+  if (q.startsWith('ssh://') || /^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+/.test(q)) {
+    const ok = await store.addRemoteHostSession(q);
+    if (ok) store.state.switcherOpen = false;
+    return;
+  }
+  if (q) {
+    await store.createSession({ name: q });
+    store.state.switcherOpen = false;
+  }
+}
+
+function toggleRemoteHostCard(): void {
+  remoteHostOpen.value = !remoteHostOpen.value;
+  if (remoteHostOpen.value) {
+    void nextTick(() => remoteHostInput.value?.focus());
+  }
+}
+
+async function submitRemoteHost(): Promise<void> {
+  const ok = await store.addRemoteHostSession(remoteHostTarget.value);
+  if (ok) {
+    remoteHostOpen.value = false;
+    remoteHostTarget.value = '';
+    store.state.switcherOpen = false;
+  }
+}
 
 const activityGroupOptions = [
   { label: '按优先级', value: 'priority' },
@@ -663,7 +735,16 @@ function activityTone(act: AgentActivityItem): UiTone {
 }
 
 const sortedActivities = computed<AgentActivityItem[]>(() => {
-  const list = [...store.state.activities];
+  const q = activityFilterQuery.value.trim().toLowerCase();
+  const list = store.state.activities.filter(a => {
+    if (!q) return true;
+    return (
+      a.message.toLowerCase().includes(q) ||
+      a.agentName.toLowerCase().includes(q) ||
+      a.sessionName.toLowerCase().includes(q) ||
+      a.windowName.toLowerCase().includes(q)
+    );
+  });
   if (store.state.prefs.activityGroupBy === 'priority') {
     list.sort((a, b) => {
       if (a.read !== b.read) return a.read ? 1 : -1;
@@ -824,7 +905,7 @@ const tabMenu = (win: NexWindow): UiMenuItem[] => [
 ];
 
 function tabPaneCount(win: NexWindow): number {
-  return collectPaneIds(win.root).length;
+  return collectWindowPaneIds(win).length;
 }
 
 function detectPaneAgentKind(paneId: number): TabAppKind {
@@ -844,7 +925,7 @@ function detectPaneAgentKind(paneId: number): TabAppKind {
 function tabAppKind(win: NexWindow): TabAppKind {
   const primary = detectPaneAgentKind(win.activePaneId);
   if (primary !== 'terminal') return primary;
-  for (const pid of collectPaneIds(win.root)) {
+  for (const pid of collectWindowPaneIds(win)) {
     const k = detectPaneAgentKind(pid);
     if (k !== 'terminal') return k;
   }
@@ -867,12 +948,10 @@ function tabDisplayLabel(win: NexWindow): string {
   return cwdBase || win.name;
 }
 
-
-
 function tabState(win: NexWindow): AgentState {
   if (win.id === store.mainTab.value?.id) return 'idle';
   let top: AgentState = 'idle';
-  for (const id of collectPaneIds(win.root)) {
+  for (const id of collectWindowPaneIds(win)) {
     const st = store.state.panes[id]?.agentState ?? 'idle';
     if (agentPriorityRank(st) > agentPriorityRank(top)) top = st;
   }
@@ -880,7 +959,7 @@ function tabState(win: NexWindow): AgentState {
 }
 
 function tabFirstPort(win: NexWindow): number {
-  for (const id of collectPaneIds(win.root)) {
+  for (const id of collectWindowPaneIds(win)) {
     const p = store.state.panes[id]?.ports?.[0];
     if (p) return p;
   }
@@ -914,16 +993,16 @@ function tabFirstPort(win: NexWindow): number {
             </View>
           </Tooltip>
 
-          <Tooltip :content="`快速切换会话与窗口 (${store.shortcutFor('session.switcher')})`">
+          <Tooltip :content="`快速切换会话与远程主机 (${store.shortcutFor('session.switcher')})`">
             <View
               role="button"
               aria-label="快速切换会话与窗口"
-              class="row items-center justify-center w-28 h-28 rounded-7"
+              :class="`row items-center justify-center w-28 h-28 rounded-7 ${store.state.switcherOpen ? 'bg-tabTrack' : ''}`"
               hover-class="bg-tabTrack"
               active-class="bg-select"
-              @click="() => { store.state.switcherOpen = true; }"
+              @click="() => { store.state.switcherOpen = !store.state.switcherOpen; }"
             >
-              <UiIcon name="layers" :size="16" class="text-muted" />
+              <UiIcon name="layers" :size="16" :class="store.state.switcherOpen ? 'text-text' : 'text-muted'" />
             </View>
           </Tooltip>
         </View>
@@ -1016,6 +1095,15 @@ function tabFirstPort(win: NexWindow): number {
                 </ContextMenu>
               </template>
             </Sortable>
+
+            <!-- 分屏或画中画浮窗向上拖入顶栏胶囊槽时的实时插入槽位预览（对标 rex01.mp4 t=24.1s..24.8s） -->
+            <View
+              v-if="panePromotingToTab"
+              class="row items-center gap-5 px-10 h-30 ml-2 rounded-15 bg-select border-1 border-accent"
+            >
+              <UiIcon name="plus" :size="11" class="text-accent" />
+              <Text class="text-12 bold text-accent">松开提升为新标签</Text>
+            </View>
           </View>
 
           <Tooltip :content="`在此会话新建窗口标签 (${store.shortcutFor('window.new')}，支持拖入文件夹)`">
@@ -1062,24 +1150,24 @@ function tabFirstPort(win: NexWindow): number {
           </View>
         </Tooltip>
 
-        <!-- 智能体实时活动与通知中心（支持按阻塞优先级或按会话分组） -->
-        <Popover placement="bottom-end" :width="348" popup-class="col p-10 gap-8 rounded-8 border-1 border-line bg-panel">
+        <!-- 对标 Rex 右上角活动观测浮层（Eye / Bell 锚点卡片 + 底部 Filter 实时过滤） -->
+        <Popover placement="bottom-end" :width="348" popup-class="col p-10 gap-8 rounded-12 border-1 border-line bg-panel shadow-lg">
           <template #trigger="{ toggle }">
             <View
               role="button"
               aria-label="智能体活动通知中心"
-              class="row items-center gap-4 px-8 h-28 rounded-7"
+              class="row items-center gap-4 px-7 h-28 rounded-7"
               hover-class="bg-tabTrack"
               active-class="bg-select"
               @click="toggle"
             >
-              <UiIcon name="bell" :size="14" :class="totalBadges > 0 ? 'text-warning' : 'text-muted'" />
+              <UiIcon :name="totalBadges > 0 ? 'bell' : 'eye'" :size="14" :class="totalBadges > 0 ? 'text-warning' : 'text-muted'" />
               <Text v-if="totalBadges > 0" class="text-11 mono bold text-warning">{{ totalBadges }}</Text>
             </View>
           </template>
           <template #default="{ close }">
             <View class="row items-center justify-between gap-6">
-              <Text class="text-13 bold text-text">智能体与命令活动流</Text>
+              <Text class="text-13 bold text-text">智能体与进程活动流</Text>
               <View class="row items-center gap-6">
                 <SegmentedControl
                   :model-value="store.state.prefs.activityGroupBy"
@@ -1096,13 +1184,10 @@ function tabFirstPort(win: NexWindow): number {
                 />
               </View>
             </View>
-            <Empty
-              v-if="sortedActivities.length === 0"
-              icon="bot"
-              title="暂无待处理通知"
-              description="后台分屏中的 Claude Code / Codex / Gemini CLI 阻塞或长耗时命令完成时将在此汇总"
-            />
-            <ScrollView v-else class="col gap-6 pr-10" :style="{ height: Math.min(260, sortedActivities.length * 64) }">
+            <View v-if="sortedActivities.length === 0" class="col items-center justify-center py-24 gap-4">
+              <Text class="text-12 text-muted">{{ activityFilterQuery.trim() ? '无匹配的活动记录' : '暂无进程上报待处理活动' }}</Text>
+            </View>
+            <ScrollView v-else class="col gap-6 pr-10" :style="{ height: Math.min(240, sortedActivities.length * 64) }">
               <View
                 v-for="act in sortedActivities"
                 :key="act.id"
@@ -1127,8 +1212,31 @@ function tabFirstPort(win: NexWindow): number {
                 <Text class="text-12 text-text wrap">{{ act.message }}</Text>
               </View>
             </ScrollView>
+            <View class="row items-center gap-6 px-8 h-30 rounded-8 bg-surface border-1 border-line">
+              <UiIcon name="filter" :size="12" class="text-muted" />
+              <Input
+                v-model="activityFilterQuery"
+                placeholder="Filter 活动进程或关键字…"
+                aria-label="活动流过滤输入"
+                class="grow h-26 bg-transparent border-0 text-12"
+              />
+            </View>
           </template>
         </Popover>
+
+        <!-- 对标 Rex 右上角 ⌘ 快捷命令下拉菜单按钮 -->
+        <Tooltip :content="`命令与动作菜单 (${store.shortcutFor('view.commandPalette')})`">
+          <View
+            role="button"
+            aria-label="打开全局命令面板"
+            :class="`row items-center justify-center w-28 h-28 rounded-7 ${store.state.commandOpen ? 'bg-tabTrack' : ''}`"
+            hover-class="bg-tabTrack"
+            active-class="bg-select"
+            @click="() => { commandAnchored = true; store.state.commandOpen = !store.state.commandOpen; }"
+          >
+            <UiIcon name="command" :size="14" :class="store.state.commandOpen ? 'text-text' : 'text-muted'" />
+          </View>
+        </Tooltip>
 
         <Tooltip content="运行时与监听端口诊断 (Ctrl+B I)">
           <View
@@ -1169,7 +1277,7 @@ function tabFirstPort(win: NexWindow): number {
       />
     </View>
 
-    <!-- 主工作区：左侧一体式外壳会话栏 + 内嵌圆角工作区卡片框架（对标 Nex / Safari 沉浸式卡片边缘） -->
+    <!-- 主工作区：左侧一体式外壳会话栏 + 扁平 120Hz FLIP 空间舞台 -->
     <View class="col grow">
       <Split
         v-if="store.state.prefs.sidebarOpen && !vp.compact"
@@ -1186,24 +1294,24 @@ function tabFirstPort(win: NexWindow): number {
           <Sidebar :store="store" />
         </template>
         <template #second>
-          <View class="col grow mr-6 mb-6 rounded-10 border-1 border-line bg-termBg">
+          <View class="col grow mr-6 mb-6">
             <MainArea
+              ref="mainAreaCompRef"
               :store="store"
-              :external-drop-zone="tabDockZone"
-              :external-drop-width="tabDockWidth"
-              :external-drop-height="tabDockHeight"
+              :external-pointer="externalTabPointer"
               :on-bind-area="bindMainArea"
+              :on-promote-hover="v => { panePromotingToTab = v; }"
             />
           </View>
         </template>
       </Split>
-      <View v-else class="col grow mx-6 mb-6 rounded-10 border-1 border-line bg-termBg">
+      <View v-else class="col grow mx-6 mb-6">
         <MainArea
+          ref="mainAreaCompRef"
           :store="store"
-          :external-drop-zone="tabDockZone"
-          :external-drop-width="tabDockWidth"
-          :external-drop-height="tabDockHeight"
+          :external-pointer="externalTabPointer"
           :on-bind-area="bindMainArea"
+          :on-promote-hover="v => { panePromotingToTab = v; }"
         />
       </View>
     </View>
@@ -1213,20 +1321,150 @@ function tabFirstPort(win: NexWindow): number {
     <!-- 搬到单独窗口里的标签 -->
     <AwayWindow v-for="t in store.awayTabs.value" :key="t.id" :store="store" :tab="t" />
 
-    <!-- 全局命令面板 (Mod+Shift+P，支持主题实时预览与 15 套图标热切) -->
+    <!-- 全局命令菜单（点击右上角 ⌘ 时锚定于顶栏右侧无黑幕弹出，Mod+Shift+P 居中无黑幕轻量弹出） -->
     <CommandPalette
       v-model:open="store.state.commandOpen"
       :items="commandItems"
-      placeholder="输入命令、分屏动作、监听端口、应用图标或主题名称（支持首字母缩写如 spr / tht）…"
+      :width="460"
+      backdrop-class=""
+      show-footer
+      :anchor-x="commandAnchored ? Math.max(12, (vp.width || 1080) - 474) : undefined"
+      :anchor-y="commandAnchored ? 44 : undefined"
+      placeholder="Search commands, sessions, themes... (支持首字母缩写)"
       :on-preview="handleCommandPreview"
     />
 
-    <!-- 快速会话与窗口切换面板 (Mod+K) -->
-    <CommandPalette
+    <!-- 对标 Rex 左上角锚点 Session 下拉浮层（无全屏黑幕，含 Filter or create...、New Session 与 Add Remote Host SSH 直连） -->
+    <Overlay
       v-model:open="store.state.switcherOpen"
-      :items="switcherItems"
-      placeholder="输入会话名、窗口标签、目录或 Git 分支快速跳转…"
-    />
+      :x="store.state.isFullscreen ? 14 : 112"
+      :y="44"
+      :backdrop="true"
+      backdrop-class=""
+      transition="pop"
+      :duration="{ enter: 135, leave: 95 }"
+      easing="ease-out"
+    >
+      <View class="row items-start gap-8">
+        <View class="col w-256 p-6 gap-4 rounded-12 border-1 border-line bg-panel shadow-lg">
+          <View class="row items-center gap-6 px-8 h-30 rounded-8 bg-surface border-1 border-line">
+            <UiIcon name="search" :size="13" class="text-muted" />
+            <Input
+              ref="switcherFilterInput"
+              v-model="switcherQuery"
+              placeholder="Filter or create..."
+              aria-label="过滤或新建会话输入"
+              class="grow h-26 bg-transparent border-0 text-12"
+              @enter="() => { void submitSwitcherEnter(); }"
+            />
+          </View>
+
+          <Text class="px-8 pt-4 text-10 bold text-muted">活跃终端会话</Text>
+
+          <ScrollView
+            class="col gap-2"
+            :style="{ height: Math.min(248, Math.max(1, filteredSwitcherSessions.reduce((n, s) => n + 1 + (switcherQuery.trim() || s.windows.length > 1 || s.windows.some(w => w.away) ? s.windows.length : 0), 0)) * 30 + 6) }"
+          >
+            <template v-for="(sess, sIdx) in filteredSwitcherSessions" :key="sess.id">
+              <View
+                role="button"
+                :aria-label="`快速切换会话 ${sess.name}`"
+                :class="`row items-center justify-between gap-6 px-8 h-30 rounded-7 ${sess.id === store.activeSession.value?.id ? 'bg-accent' : ''}`"
+                :hover-class="sess.id === store.activeSession.value?.id ? undefined : 'bg-control'"
+                @click="() => { store.focusSession(sess.id); store.state.switcherOpen = false; }"
+              >
+                <View class="row items-center gap-6 grow">
+                  <View class="w-14 row items-center justify-center">
+                    <UiIcon
+                      v-if="sess.id === store.activeSession.value?.id"
+                      name="check"
+                      :size="12"
+                      class="text-#ffffff"
+                    />
+                  </View>
+                  <Text :class="`text-12 ${sess.id === store.activeSession.value?.id ? 'bold text-#ffffff' : 'text-text'} ellipsis grow`">
+                    {{ sess.name }}
+                  </Text>
+                </View>
+                <Text :class="`text-11 mono ${sess.id === store.activeSession.value?.id ? 'text-#ffffffcc' : 'text-muted'}`">
+                  {{ sIdx < 9 ? `⌘${sIdx + 1}` : `${sess.windows.length}页` }}
+                </Text>
+              </View>
+
+              <template v-if="switcherQuery.trim() || sess.windows.length > 1 || sess.windows.some(w => w.away)">
+                <View
+                  v-for="win in sess.windows"
+                  :key="`sw-win-${win.id}`"
+                  role="button"
+                  :aria-label="`跳转标签 ${win.name}`"
+                  class="row items-center justify-between gap-6 pl-24 pr-8 h-26 rounded-6"
+                  hover-class="bg-control"
+                  @click="() => { store.revealPane(win.activePaneId); store.state.switcherOpen = false; }"
+                >
+                  <View class="row items-center gap-5 grow">
+                    <UiIcon name="terminal" :size="11" class="text-muted" />
+                    <Text class="text-11 text-muted ellipsis grow">{{ win.name }}</Text>
+                  </View>
+                  <Text v-if="win.away" class="text-10 text-accent">单独窗口</Text>
+                </View>
+              </template>
+            </template>
+          </ScrollView>
+
+          <Separator class="my-2" />
+
+          <View
+            role="button"
+            aria-label="新建独立会话"
+            class="row items-center justify-between px-8 h-30 rounded-7"
+            hover-class="bg-control"
+            @click="() => { void store.createSession({ name: switcherQuery.trim() || undefined }); store.state.switcherOpen = false; }"
+          >
+            <View class="row items-center gap-7">
+              <UiIcon name="plus" :size="13" class="text-muted" />
+              <Text class="text-12 text-text">New Session</Text>
+            </View>
+            <Kbd :shortcut="store.shortcutFor('session.new')" />
+          </View>
+
+          <View
+            role="button"
+            aria-label="添加远程 SSH 主机"
+            :class="`row items-center justify-between px-8 h-30 rounded-7 ${remoteHostOpen ? 'bg-select' : ''}`"
+            hover-class="bg-control"
+            @click="toggleRemoteHostCard"
+          >
+            <View class="row items-center gap-7">
+              <UiIcon name="globe" :size="13" :class="remoteHostOpen ? 'text-accent' : 'text-muted'" />
+              <Text :class="`text-12 ${remoteHostOpen ? 'bold text-accent' : 'text-text'}`">Add Remote Host...</Text>
+            </View>
+            <UiIcon name="chevronRight" :size="12" class="text-muted" />
+          </View>
+        </View>
+
+        <!-- 对标 rex01.mp4 t=3.5s..4.5s 右侧级联弹出的 SSH 远程主机快速直连浮卡 -->
+        <View
+          v-if="remoteHostOpen"
+          class="col w-330 p-10 gap-8 rounded-12 border-1 border-line bg-panel shadow-lg"
+        >
+          <View class="row items-center gap-7 px-9 h-32 rounded-8 bg-surface border-1 border-accent">
+            <UiIcon name="search" :size="13" class="text-accent" />
+            <Input
+              ref="remoteHostInput"
+              v-model="remoteHostTarget"
+              placeholder="ssh://me@host:22 或 user@host"
+              aria-label="远程 SSH 主机地址输入"
+              class="grow h-28 bg-transparent border-0 text-12 mono"
+              @enter="() => { void submitRemoteHost(); }"
+            />
+          </View>
+          <View class="row items-center justify-between px-2">
+            <Text class="text-11 text-muted">输入 user@host 或 ssh:// 地址回车直连</Text>
+            <UiButton variant="primary" size="xs" label="连接" @click="() => { void submitRemoteHost(); }" />
+          </View>
+        </View>
+      </View>
+    </Overlay>
 
     <!-- 偏好设置与四合一主题工坊 (Mod+,) -->
     <SettingsDialog v-model:open="store.state.settingsOpen" :store="store" />

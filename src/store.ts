@@ -17,7 +17,7 @@ import {
   adjustNearestSplitRatio, collectPaneIds, dockLeafToTarget, equalizeSplits, findAdjacentPane, graftSubtree, hasPaneId,
   hydrateLayoutBlueprint, makeLeaf, removeLeaf, serializeLayoutBlueprint, splitLeafSide,
   swapLeaves, updateSplitRatio,
-  type LayoutBlueprint, type LayoutNode, type NavDirection, type PreviewLeafSeed, type SplitDirection, type SplitSide,
+  type FloatingPaneSeed, type FloatingPaneSpec, type LayoutBlueprint, type LayoutLeafSeed, type LayoutNode, type NavDirection, type PreviewLeafSeed, type SplitDirection, type SplitSide,
 } from './layout.ts';
 import {
   detectPreferredCliEditor, formatEditorLocationArg, getKexSkillMarkdown, parseTerminalLink,
@@ -48,6 +48,8 @@ export interface NexWindow {
   id: string;
   name: string;
   root: LayoutNode;
+  /** 窗口内画中画悬浮窗格列表（对标 Rex Floating PiP Pane，可自由拖拽、缩放、折叠或拖入顶栏变标签页） */
+  floatingPanes?: FloatingPaneSpec[];
   activePaneId: number;
   zoomedPaneId: number | null;
   /** 是否静音此窗口标签的后台通知、响铃与长命令提醒 */
@@ -147,6 +149,7 @@ interface PersistedWindowSeed {
   muted?: boolean;
   away?: AwayBox;
   tree: LayoutBlueprint;
+  floating?: FloatingPaneSeed[];
 }
 
 interface ClosedWindowRecord extends PersistedWindowSeed {
@@ -215,9 +218,23 @@ function nowTimeLabel(): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+export function collectWindowPaneIds(win: Pick<NexWindow, 'root' | 'floatingPanes'>, out: number[] = []): number[] {
+  collectPaneIds(win.root, out);
+  if (win.floatingPanes?.length) {
+    for (const fp of win.floatingPanes) {
+      if (!out.includes(fp.paneId)) out.push(fp.paneId);
+    }
+  }
+  return out;
+}
+
+export function windowHasPaneId(win: Pick<NexWindow, 'root' | 'floatingPanes'>, paneId: number): boolean {
+  return hasPaneId(win.root, paneId) || Boolean(win.floatingPanes?.some(fp => fp.paneId === paneId));
+}
+
 export function collectSessionPaneIds(sess: NexSession): number[] {
   const out: number[] = [];
-  for (const w of sess.windows) collectPaneIds(w.root, out);
+  for (const w of sess.windows) collectWindowPaneIds(w, out);
   return out;
 }
 
@@ -414,29 +431,43 @@ export function createNexStore() {
   // ---------- 三级会话与分屏拓扑持久化 ----------
   let topoTimer: ReturnType<typeof setTimeout> | undefined;
 
-  function snapshotWindowBlueprint(win: NexWindow): LayoutBlueprint {
-    return serializeLayoutBlueprint(win.root, pid => {
-      if (pid < 0) {
-        const pv = state.previews[pid];
-        if (pv) {
-          return {
-            cwd: pv.mode === 'diff' ? pv.target : dirname(pv.target),
-            title: pv.title,
-            preview: {
-              mode: pv.mode,
-              target: pv.target,
-              line: pv.line || undefined,
-              diffScope: pv.mode === 'diff' ? pv.diffScope : undefined,
-            },
-          };
-        }
+  function snapshotLeafSeed(pid: number, fallbackTitle: string): Omit<LayoutLeafSeed, 'kind'> {
+    if (pid < 0) {
+      const pv = state.previews[pid];
+      if (pv) {
+        return {
+          cwd: pv.mode === 'diff' ? pv.target : dirname(pv.target),
+          title: pv.title,
+          preview: {
+            mode: pv.mode,
+            target: pv.target,
+            line: pv.line || undefined,
+            diffScope: pv.mode === 'diff' ? pv.diffScope : undefined,
+          },
+        };
       }
-      return {
-        cwd: resumes.get(pid)?.cwd || state.panes[pid]?.cwd || os.cwd(),
-        title: state.panes[pid]?.title || win.name,
-        run: resumes.get(pid)?.argv,
-      };
-    });
+    }
+    return {
+      cwd: resumes.get(pid)?.cwd || state.panes[pid]?.cwd || os.cwd(),
+      title: state.panes[pid]?.title || fallbackTitle,
+      run: resumes.get(pid)?.argv,
+    };
+  }
+
+  function snapshotWindowBlueprint(win: NexWindow): LayoutBlueprint {
+    return serializeLayoutBlueprint(win.root, pid => snapshotLeafSeed(pid, win.name));
+  }
+
+  function snapshotFloatingSeeds(win: NexWindow): FloatingPaneSeed[] | undefined {
+    if (!win.floatingPanes?.length) return undefined;
+    return win.floatingPanes.map(fp => ({
+      x: fp.x,
+      y: fp.y,
+      width: fp.width,
+      height: fp.height,
+      minimized: fp.minimized || undefined,
+      leaf: { kind: 'leaf', ...snapshotLeafSeed(fp.paneId, win.name) },
+    }));
   }
 
   function recordClosedWindow(sess: NexSession, win: NexWindow): void {
@@ -448,6 +479,7 @@ export function createNexStore() {
       muted: win.muted || undefined,
       away: win.away,
       tree: snapshotWindowBlueprint(win),
+      floating: snapshotFloatingSeeds(win),
     });
     if (closedWindows.length > 20) closedWindows.shift();
     state.closedWindowsCount = closedWindows.length;
@@ -472,6 +504,7 @@ export function createNexStore() {
             muted: win.muted || undefined,
             away: win.away,
             tree: snapshotWindowBlueprint(win),
+            floating: snapshotFloatingSeeds(win),
           })),
         };
       }),
@@ -613,7 +646,7 @@ export function createNexStore() {
   function findPaneOwner(paneId: number): { sess: NexSession; win: NexWindow } | undefined {
     for (const sess of state.sessions) {
       for (const win of sess.windows) {
-        if (hasPaneId(win.root, paneId)) return { sess, win };
+        if (windowHasPaneId(win, paneId)) return { sess, win };
       }
     }
     return undefined;
@@ -676,7 +709,7 @@ export function createNexStore() {
     let bestScore = 0;
     for (const sess of state.sessions) {
       for (const win of sess.windows) {
-        for (const pid of collectPaneIds(win.root)) {
+        for (const pid of collectWindowPaneIds(win)) {
           if (pid <= 0 || pid === activePaneId.value) continue;
           const snap = state.panes[pid];
           if (!snap) continue;
@@ -769,7 +802,7 @@ export function createNexStore() {
       const win = sess.windows.find(w => w.id === windowId);
       if (win) {
         win.name = cleaned;
-        for (const pid of collectPaneIds(win.root)) {
+        for (const pid of collectWindowPaneIds(win)) {
           if (pid > 0) void pty.setMeta(pid, { windowId: win.id, title: cleaned }).catch(() => {});
         }
         scheduleSaveTopology();
@@ -1194,11 +1227,29 @@ export function createNexStore() {
       if (!firstPaneId) firstPaneId = id;
       return id;
     });
+    const floatingPanes: FloatingPaneSpec[] = [];
+    if (Array.isArray(rec.floating)) {
+      for (const fsSeed of rec.floating) {
+        if (!fsSeed?.leaf) continue;
+        const fid = await hydrateSeedLeaf(fsSeed.leaf, sess!.id, wid);
+        if (fid) {
+          floatingPanes.push({
+            paneId: fid,
+            x: Number(fsSeed.x) || 24,
+            y: Number(fsSeed.y) || 34,
+            width: Math.max(240, Number(fsSeed.width) || 460),
+            height: Math.max(160, Number(fsSeed.height) || 320),
+            minimized: Boolean(fsSeed.minimized),
+          });
+        }
+      }
+    }
     if (!firstPaneId) return null;
     const win: NexWindow = {
       id: wid,
       name: rec.name || `窗口 ${sess.windows.length + 1}`,
       root,
+      ...(floatingPanes.length ? { floatingPanes } : {}),
       activePaneId: firstPaneId,
       zoomedPaneId: null,
       away: rec.away,
@@ -1244,7 +1295,11 @@ export function createNexStore() {
       });
       const shouldFocus = opts?.focus !== false;
       if (shouldFocus) win.zoomedPaneId = null;
-      win.root = splitLeafSide(win.root, win.activePaneId, meta.id, side);
+      if (hasPaneId(win.root, win.activePaneId)) {
+        win.root = splitLeafSide(win.root, win.activePaneId, meta.id, side);
+      } else {
+        win.root = graftSubtree(win.root, makeLeaf(meta.id), side);
+      }
       if (shouldFocus) win.activePaneId = meta.id;
       await refreshPanes();
       saveTopologyNow();
@@ -1264,7 +1319,23 @@ export function createNexStore() {
     }
     if (!owner) return;
     const { sess, win } = owner;
-    const nextRoot = removeLeaf(win.root, paneId);
+    if (win.floatingPanes?.some(fp => fp.paneId === paneId)) {
+      win.floatingPanes = win.floatingPanes.filter(fp => fp.paneId !== paneId);
+      if (win.zoomedPaneId === paneId) win.zoomedPaneId = null;
+      if (win.activePaneId === paneId) {
+        const rem = collectWindowPaneIds(win);
+        win.activePaneId = rem[0] ?? 0;
+        if (win.activePaneId > 0) void refreshPanes();
+      }
+      saveTopologyNow();
+      return;
+    }
+    let nextRoot = removeLeaf(win.root, paneId);
+    if (!nextRoot && win.floatingPanes?.length) {
+      const promoted = win.floatingPanes[0]!;
+      win.floatingPanes = win.floatingPanes.slice(1);
+      nextRoot = makeLeaf(promoted.paneId);
+    }
     if (!nextRoot) {
       const wIdx = sess.windows.findIndex(w => w.id === win.id);
       if (wIdx >= 0) sess.windows.splice(wIdx, 1);
@@ -1290,7 +1361,7 @@ export function createNexStore() {
     win.root = nextRoot;
     if (win.zoomedPaneId === paneId) win.zoomedPaneId = null;
     if (win.activePaneId === paneId) {
-      const remaining = collectPaneIds(nextRoot);
+      const remaining = collectWindowPaneIds(win);
       win.activePaneId = remaining[0] ?? 0;
       if (win.activePaneId > 0) void refreshPanes();
     }
@@ -1327,7 +1398,7 @@ export function createNexStore() {
   async function closePane(paneId: number): Promise<void> {
     if (!paneId) return;
     const owner = findPaneOwner(paneId);
-    if (owner && !removeLeaf(owner.win.root, paneId)) {
+    if (owner && collectWindowPaneIds(owner.win).length <= 1) {
       recordClosedWindow(owner.sess, owner.win);
     }
     if (paneId > 0) await pty.close(paneId).catch(() => {});
@@ -1342,7 +1413,7 @@ export function createNexStore() {
     const win = sess?.windows.find(w => w.id === windowId);
     if (!sess || !win) return;
     recordClosedWindow(sess, win);
-    const ids = collectPaneIds(win.root);
+    const ids = collectWindowPaneIds(win);
     await Promise.all(ids.filter(id => id > 0).map(id => pty.close(id).catch(() => {})));
     for (const id of ids) detachPaneFromTree(id);
     if (state.sessions.length === 0) {
@@ -1408,7 +1479,7 @@ export function createNexStore() {
     const win = state.sessions.flatMap(s => s.windows).find(w => w.id === windowId);
     if (!win) return;
     if (state.prefs.confirmClose !== 'never') await refreshPanes();
-    const reason = closeGuardReason(collectPaneIds(win.root));
+    const reason = closeGuardReason(collectWindowPaneIds(win));
     if (!reason) {
       await closeWindow(windowId);
       return;
@@ -1464,12 +1535,159 @@ export function createNexStore() {
     const win = paneId ? findPaneOwner(paneId)?.win : activeWindow.value;
     if (!win) return;
     const target = paneId ?? win.activePaneId;
-    if (collectPaneIds(win.root).length <= 1 || mode === 'off') {
+    if (collectWindowPaneIds(win).length <= 1 || mode === 'off') {
       win.zoomedPaneId = null;
       return;
     }
     win.zoomedPaneId = mode === 'on' ? target : (win.zoomedPaneId === target ? null : target);
     win.activePaneId = target;
+  }
+
+  function isPaneFloating(paneId: number): boolean {
+    const owner = findPaneOwner(paneId);
+    return Boolean(owner?.win.floatingPanes?.some(fp => fp.paneId === paneId));
+  }
+
+  /** 对标 Rex [❐] 画中画悬浮窗格切换：将分屏窗格弹出为窗口内可自由拖拽/缩放的悬浮卡片，或将悬浮卡片平滑归位回分屏树 */
+  function toggleFloatPane(paneId?: number, stageSize?: { width: number; height: number }): boolean {
+    const win = paneId ? findPaneOwner(paneId)?.win : activeWindow.value;
+    if (!win) return false;
+    const target = paneId ?? win.activePaneId;
+    if (!target) return false;
+    const floats = win.floatingPanes ?? [];
+    const existingIdx = floats.findIndex(fp => fp.paneId === target);
+    if (existingIdx >= 0) {
+      win.floatingPanes = floats.filter(fp => fp.paneId !== target);
+      win.zoomedPaneId = null;
+      win.root = graftSubtree(win.root, makeLeaf(target), 'right');
+      win.activePaneId = target;
+      saveTopologyNow();
+      return true;
+    }
+    if (collectPaneIds(win.root).length <= 1) {
+      toast.info('当前仅有一个平铺窗格，新建分屏后即可弹出为画中画悬浮窗格');
+      return false;
+    }
+    const stripped = removeLeaf(win.root, target);
+    if (!stripped) return false;
+    const sw = stageSize?.width && stageSize.width > 200 ? stageSize.width : 960;
+    const sh = stageSize?.height && stageSize.height > 160 ? stageSize.height : 600;
+    const fw = Math.min(560, Math.max(300, Math.round(sw * 0.52)));
+    const fh = Math.min(390, Math.max(210, Math.round(sh * 0.56)));
+    const offsetStep = (floats.length % 4) * 22;
+    const fx = Math.max(12, Math.min(sw - fw - 12, 20 + offsetStep));
+    const fy = Math.max(12, Math.min(sh - fh - 12, 34 + offsetStep));
+    win.root = stripped;
+    win.zoomedPaneId = null;
+    win.floatingPanes = [...floats, { paneId: target, x: fx, y: fy, width: fw, height: fh, minimized: false }];
+    win.activePaneId = target;
+    saveTopologyNow();
+    return true;
+  }
+
+  function updateFloatingPane(
+    windowId: string,
+    paneId: number,
+    patch: Partial<Omit<FloatingPaneSpec, 'paneId'>>,
+  ): void {
+    const win = state.sessions.flatMap(s => s.windows).find(w => w.id === windowId);
+    if (!win?.floatingPanes?.length) return;
+    win.floatingPanes = win.floatingPanes.map(fp => (fp.paneId === paneId ? { ...fp, ...patch } : fp));
+    scheduleSaveTopology();
+  }
+
+  function toggleMinimizeFloatPane(paneId: number): void {
+    const owner = findPaneOwner(paneId);
+    if (!owner?.win.floatingPanes?.length) return;
+    owner.win.floatingPanes = owner.win.floatingPanes.map(fp =>
+      fp.paneId === paneId ? { ...fp, minimized: !fp.minimized } : fp,
+    );
+    scheduleSaveTopology();
+  }
+
+  /** 对标 Rex 窗格向上拖入顶部胶囊槽：将任意分屏或画中画悬浮窗格无损提升为同会话下的独立窗口标签 */
+  function promotePaneToTab(windowId: string, paneId: number, insertIndex?: number): NexWindow | null {
+    const sess = state.sessions.find(s => s.windows.some(w => w.id === windowId));
+    const win = sess?.windows.find(w => w.id === windowId);
+    if (!sess || !win || collectWindowPaneIds(win).length <= 1) return null;
+    const inFloat = Boolean(win.floatingPanes?.some(fp => fp.paneId === paneId));
+    if (inFloat) {
+      win.floatingPanes = (win.floatingPanes ?? []).filter(fp => fp.paneId !== paneId);
+    } else {
+      const stripped = removeLeaf(win.root, paneId);
+      if (!stripped) return null;
+      win.root = stripped;
+    }
+    if (win.zoomedPaneId === paneId) win.zoomedPaneId = null;
+    if (win.activePaneId === paneId) {
+      win.activePaneId = collectWindowPaneIds(win)[0] ?? 0;
+    }
+    const wid = `win-${windowSeq++}`;
+    const label = paneId < 0
+      ? (state.previews[paneId]?.title || '预览')
+      : (state.panes[paneId]?.title || basename(state.panes[paneId]?.cwd ?? '') || `终端 #${paneId}`);
+    const newWin: NexWindow = {
+      id: wid,
+      name: label,
+      root: makeLeaf(paneId),
+      activePaneId: paneId,
+      zoomedPaneId: null,
+      createdAt: Date.now(),
+    };
+    const inside = sess.windows.filter(w => !w.away);
+    const away = sess.windows.filter(w => w.away);
+    const curIdx = inside.findIndex(w => w.id === win.id);
+    const targetIdx = insertIndex !== undefined
+      ? Math.max(0, Math.min(inside.length, insertIndex))
+      : (curIdx >= 0 ? curIdx + 1 : inside.length);
+    inside.splice(targetIdx, 0, newWin);
+    sess.windows = [...inside, ...away];
+    state.activeSessionId = sess.id;
+    sess.activeWindowId = wid;
+    if (paneId > 0) void pty.setMeta(paneId, { sessionId: sess.id, windowId: wid }).catch(() => {});
+    void refreshPanes();
+    saveTopologyNow();
+    return newWin;
+  }
+
+  /** 对标 Rex Add Remote Host...：安全解析 ssh://user@host:port / user@host 并在新会话或新标签直连远程主机 */
+  async function addRemoteHostSession(rawTarget: string, asTab = false): Promise<boolean> {
+    const raw = rawTarget.trim();
+    if (!raw) return false;
+    let userHost = '';
+    let port = '';
+    if (raw.startsWith('ssh://')) {
+      const body = raw.slice(6).split('/')[0] ?? '';
+      const colonIdx = body.lastIndexOf(':');
+      if (colonIdx > 0 && /^\d+$/.test(body.slice(colonIdx + 1))) {
+        userHost = body.slice(0, colonIdx);
+        port = body.slice(colonIdx + 1);
+      } else {
+        userHost = body;
+      }
+    } else {
+      const tokens = raw.split(/\s+/).filter(Boolean);
+      for (let i = 0; i < tokens.length; i++) {
+        const tk = tokens[i]!;
+        if (tk === '-p' && tokens[i + 1] && /^\d+$/.test(tokens[i + 1]!)) {
+          port = tokens[++i]!;
+        } else if (!tk.startsWith('-') && !userHost) {
+          userHost = tk;
+        }
+      }
+    }
+    if (!userHost || !/^[A-Za-z0-9._-]+(?:@[A-Za-z0-9._-]+)?$/.test(userHost)) {
+      toast.error('无效的 SSH 主机地址', '请输入 user@host 或 ssh://user@host:22');
+      return false;
+    }
+    const cmd = port ? `ssh -p ${port} ${userHost}` : `ssh ${userHost}`;
+    const hostLabel = userHost.includes('@') ? userHost.split('@')[1]! : userHost;
+    if (asTab) {
+      const w = await createWindow({ name: hostLabel, cmd });
+      return Boolean(w);
+    }
+    const s = await createSession({ name: hostLabel, cmd });
+    return Boolean(s);
   }
 
   function navigateAdjacent(dir: NavDirection): void {
@@ -1498,8 +1716,8 @@ export function createNexStore() {
     scheduleSaveTopology();
   }
 
-  /** 将后台窗口标签拖拽投递至当前主工作区五向停靠热区（四向无损合并为分屏，center 直接聚焦切换） */
-  function dockWindowIntoMain(sourceWindowId: string, zone: DockZone): boolean {
+  /** 将后台窗口标签拖拽投递至当前主工作区指定窗格或外边缘五向停靠热区（四向无损合并为分屏，center 直接聚焦切换） */
+  function dockWindowIntoMain(sourceWindowId: string, zone: DockZone, targetPaneId: number | 'root' = 'root'): boolean {
     const sess = activeSession.value;
     const curMain = mainTab.value;
     const srcWin = sess?.windows.find(w => w.id === sourceWindowId && !w.away);
@@ -1509,9 +1727,16 @@ export function createNexStore() {
       return true;
     }
     const side: SplitSide = zone === 'left' ? 'left' : zone === 'right' ? 'right' : zone === 'top' ? 'above' : 'below';
-    const movedPanes = collectPaneIds(srcWin.root);
+    const movedPanes = collectWindowPaneIds(srcWin);
     curMain.zoomedPaneId = null;
-    curMain.root = graftSubtree(curMain.root, srcWin.root, side);
+    if (targetPaneId !== 'root' && srcWin.root.kind === 'leaf' && hasPaneId(curMain.root, targetPaneId)) {
+      curMain.root = splitLeafSide(curMain.root, targetPaneId, srcWin.root.paneId, side);
+    } else {
+      curMain.root = graftSubtree(curMain.root, srcWin.root, side);
+    }
+    if (srcWin.floatingPanes?.length) {
+      curMain.floatingPanes = [...(curMain.floatingPanes ?? []), ...srcWin.floatingPanes];
+    }
     curMain.activePaneId = srcWin.activePaneId;
     sess.windows = sess.windows.filter(w => w.id !== srcWin.id);
     sess.activeWindowId = curMain.id;
@@ -1524,8 +1749,41 @@ export function createNexStore() {
     return true;
   }
 
-  /** 在当前窗口分屏树内将某个窗格拖拽停靠到目标窗格的五向热区（center 为互换位置，四向为重排切分） */
-  function dockPaneInWindow(win: NexWindow, draggedPaneId: number, targetPaneId: number, zone: DockZone): boolean {
+  /** 在当前窗口内将平铺或悬浮窗格拖拽停靠到目标窗格五向热区或工作区外边缘（支持跨列整宽/整高切分与原地互换） */
+  function dockPaneInWindow(win: NexWindow, draggedPaneId: number, targetPaneId: number | 'root', zone: DockZone): boolean {
+    if (targetPaneId === draggedPaneId) return false;
+    const wasFloat = Boolean(win.floatingPanes?.some(fp => fp.paneId === draggedPaneId));
+    if (targetPaneId === 'root') {
+      if (zone === 'center') return false;
+      const side: SplitSide = zone === 'left' ? 'left' : zone === 'right' ? 'right' : zone === 'top' ? 'above' : 'below';
+      let baseRoot = win.root;
+      if (wasFloat) {
+        win.floatingPanes = (win.floatingPanes ?? []).filter(fp => fp.paneId !== draggedPaneId);
+      } else {
+        const stripped = removeLeaf(win.root, draggedPaneId);
+        if (!stripped) return false;
+        baseRoot = stripped;
+      }
+      win.zoomedPaneId = null;
+      win.root = graftSubtree(baseRoot, makeLeaf(draggedPaneId), side);
+      win.activePaneId = draggedPaneId;
+      saveTopologyNow();
+      return true;
+    }
+    if (wasFloat) {
+      if (!hasPaneId(win.root, targetPaneId)) return false;
+      win.floatingPanes = (win.floatingPanes ?? []).filter(fp => fp.paneId !== draggedPaneId);
+      win.zoomedPaneId = null;
+      if (zone === 'center') {
+        win.root = splitLeafSide(win.root, targetPaneId, draggedPaneId, 'right');
+      } else {
+        const side: SplitSide = zone === 'left' ? 'left' : zone === 'right' ? 'right' : zone === 'top' ? 'above' : 'below';
+        win.root = splitLeafSide(win.root, targetPaneId, draggedPaneId, side);
+      }
+      win.activePaneId = draggedPaneId;
+      saveTopologyNow();
+      return true;
+    }
     const next = dockLeafToTarget(win.root, draggedPaneId, targetPaneId, zone);
     if (next === win.root) return false;
     win.zoomedPaneId = null;
@@ -1918,11 +2176,29 @@ export function createNexStore() {
           if (id > 0) await refreshPanes();
           return id;
         });
+        const floatingPanes: FloatingPaneSpec[] = [];
+        if (Array.isArray(wSeed.floating)) {
+          for (const fsSeed of wSeed.floating) {
+            if (!fsSeed?.leaf) continue;
+            const fid = await hydrateSeedLeaf(fsSeed.leaf, sid, wid);
+            if (fid) {
+              floatingPanes.push({
+                paneId: fid,
+                x: Number(fsSeed.x) || 24,
+                y: Number(fsSeed.y) || 34,
+                width: Math.max(240, Number(fsSeed.width) || 460),
+                height: Math.max(160, Number(fsSeed.height) || 320),
+                minimized: Boolean(fsSeed.minimized),
+              });
+            }
+          }
+        }
         if (firstPaneId) {
           restoredWindows.push({
             id: wid,
             name: wSeed.name || `窗口 ${restoredWindows.length + 1}`,
             root,
+            ...(floatingPanes.length ? { floatingPanes } : {}),
             activePaneId: firstPaneId,
             zoomedPaneId: null,
             muted: Boolean(wSeed.muted),
@@ -2367,6 +2643,12 @@ export function createNexStore() {
     requestCloseSession,
     confirmPendingClose,
     toggleZoom,
+    isPaneFloating,
+    toggleFloatPane,
+    updateFloatingPane,
+    toggleMinimizeFloatPane,
+    promotePaneToTab,
+    addRemoteHostSession,
     navigateAdjacent,
     nudgeActiveSplit,
     equalizeActiveSplits,

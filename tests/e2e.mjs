@@ -448,7 +448,7 @@ await buildHost();
     uiDiag.some(s => s.includes('Ctrl+B I'));
   const v05Ok = livePort > 0 && portsQuiet.includes(String(livePort)) && skillsInstalledOk &&
     kuavDiagOk &&
-    uiDiag.some(s => s.includes('v0.7.3')) &&
+    uiDiag.some(s => s.includes('v0.8.0')) &&
     uiDiag.some(s => s.includes('95ms 弹簧跟随')) &&
     uiDiag.some(s => s.includes('Split（双栏并排 + 词级 LCS）')) &&
     uiDiag.some(s => s.includes('Comfortable')) &&
@@ -456,16 +456,50 @@ await buildHost();
   await h3.cmd('key Escape');
   await h3.cmd('wait 240');
 
-  // v0.7.1 Nex 风格顶栏 layers 快速切换按钮与偏好设置 Tabs 柔和无跳移切换闭环
+  // v0.8.0 Rex 对齐能力验证：左上锚点 Session + Add Remote Host 级联浮层、右上 ⌘ 命令下拉菜单、画中画悬浮窗格 (PiP) 弹出与归位 + Zoom 连续飞行
   const layersBtn = ((await h3.cmd('axtree')).items ?? []).find(x => x.label === '快速切换会话与窗口');
   let switcherBtnOk = false;
+  let remoteHostCardOk = false;
   if (layersBtn && layersBtn.y < 38) {
     await h3.cmd(`multiclick 1 ${Math.round(layersBtn.x + layersBtn.w / 2)} ${Math.round(layersBtn.y + layersBtn.h / 2)}`);
     await h3.cmd('wait 180');
-    switcherBtnOk = (await h3.text()).some(s => s.includes('活跃终端会话'));
+    const swTxt = await h3.text();
+    switcherBtnOk = swTxt.some(s => s.includes('活跃终端会话')) && swTxt.some(s => s.includes('Add Remote Host...'));
+    await h3.cmd('click Add Remote Host...');
+    await h3.cmd('wait 140');
+    remoteHostCardOk = (await h3.text()).some(s => s.includes('输入 user@host 或 ssh:// 地址回车直连'));
     await h3.cmd('key Escape');
     await h3.cmd('wait 200');
   }
+
+  const cmdBtn = ((await h3.cmd('axtree')).items ?? []).find(x => x.label === '打开全局命令面板');
+  let cmdMenuOk = false;
+  if (cmdBtn && cmdBtn.y < 38) {
+    await h3.cmd(`multiclick 1 ${Math.round(cmdBtn.x + cmdBtn.w / 2)} ${Math.round(cmdBtn.y + cmdBtn.h / 2)}`);
+    await h3.cmd('wait 180');
+    cmdMenuOk = (await h3.text()).some(s => s.includes('Float / Dock Active Pane'));
+    await h3.cmd('key Escape');
+    await h3.cmd('wait 180');
+  }
+
+  // 测试画中画悬浮窗格 (PiP) 弹出 -> 缩放手柄出现 -> 归位回平铺
+  const floatBtn = ((await h3.cmd('axtree')).items ?? []).find(x => x.label === '弹出为画中画浮窗');
+  let pipFloatOk = false;
+  if (floatBtn) {
+    await h3.cmd(`multiclick 1 ${Math.round(floatBtn.x + floatBtn.w / 2)} ${Math.round(floatBtn.y + floatBtn.h / 2)}`);
+    await h3.cmd('wait 240');
+    const axFloat = (await h3.cmd('axtree')).items ?? [];
+    const hasRedock = axFloat.some(x => x.label === '归位至平铺分屏');
+    const hasResize = axFloat.some(x => x.label === '缩放画中画悬浮窗格');
+    const redockBtn = axFloat.find(x => x.label === '归位至平铺分屏');
+    if (redockBtn) {
+      await h3.cmd(`multiclick 1 ${Math.round(redockBtn.x + redockBtn.w / 2)} ${Math.round(redockBtn.y + redockBtn.h / 2)}`);
+      await h3.cmd('wait 240');
+    }
+    const backTiled = !((await h3.cmd('axtree')).items ?? []).some(x => x.label === '归位至平铺分屏');
+    pipFloatOk = hasRedock && hasResize && backTiled;
+  }
+
   const settingsBtn = ((await h3.cmd('axtree')).items ?? []).find(x => x.label === '打开偏好设置');
   if (settingsBtn) {
     await h3.cmd(`multiclick 1 ${Math.round(settingsBtn.x + settingsBtn.w / 2)} ${Math.round(settingsBtn.y + settingsBtn.h / 2)}`);
@@ -479,17 +513,17 @@ await buildHost();
   const tab3Ok = (await h3.text()).some(s => s.includes('点击支持录制的条目后直接按下新组合键'));
   await h3.cmd('key Escape');
   await h3.cmd('wait 160');
-  const settingsTabsOk = switcherBtnOk && tab2Ok && tab3Ok;
+  const settingsTabsOk = switcherBtnOk && remoteHostCardOk && cmdMenuOk && pipFloatOk && tab2Ok && tab3Ok;
 
   const dump3 = await h3.cmd('dump');
   await h3.quit();
 
   assertGate(
-    'Kex v0.7.3 高频工作流、原生红绿灯零偏移水平对齐、Nex 顶栏胶囊槽、偏好设置柔和 Tabs 切换、@kuaw/ui DiffView 双栏切换、标签五向拖拽停靠与实时端口诊断（ASan + UBSan）全通过',
+    'Kex v0.8.0 高频工作流、120Hz FLIP 空间连续动效、画中画悬浮窗格 (PiP)、Rex 锚点会话/SSH/⌘ 菜单、原生红绿灯对齐与实时端口诊断（ASan + UBSan）全通过',
     skillOut.includes('kex-terminal-orchestration') &&
       renamedOk && survivedFirstClose && warnShown && closedOnSecond && reopenedOk && focusAfterJump && previewOk && dockTabOk && v05Ok && settingsTabsOk &&
       dump3.rejects === 0 && h3.err === '',
-    { skillOk: skillOut.includes('kex-terminal-orchestration'), renamedOk, survivedFirstClose, warnShown, closedOnSecond, reopenedOk, focusAfterJump, previewOk, dockTabOk, livePort, portsQuiet, skillsInstalledOk, v05Ok, switcherBtnOk, tab2Ok, tab3Ok, uiDiagSample: uiDiag.slice(-25), rejects: dump3.rejects, err: h3.err },
+    { skillOk: skillOut.includes('kex-terminal-orchestration'), renamedOk, survivedFirstClose, warnShown, closedOnSecond, reopenedOk, focusAfterJump, previewOk, dockTabOk, livePort, portsQuiet, skillsInstalledOk, v05Ok, switcherBtnOk, remoteHostCardOk, cmdMenuOk, pipFloatOk, tab2Ok, tab3Ok, uiDiagSample: uiDiag.slice(-25), rejects: dump3.rejects, err: h3.err },
   );
 }
 

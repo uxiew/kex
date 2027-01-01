@@ -34,8 +34,11 @@ export const PreviewPane = defineComponent({
     tab: { type: Object as () => NexWindow, required: true },
     store: { type: Object as () => NexStore, required: true },
     zoomed: { type: Boolean, default: false },
+    floating: { type: Boolean, default: false },
+    minimized: { type: Boolean, default: false },
     split: { type: Boolean, default: false },
     onHeaderDrag: { type: Function as PropType<(paneId: number, e: DragEvent) => void>, default: undefined },
+    onResizeDrag: { type: Function as PropType<(paneId: number, e: DragEvent) => void>, default: undefined },
   },
   setup(p) {
     const toast = useToast();
@@ -144,6 +147,7 @@ export const PreviewPane = defineComponent({
       },
       { id: 'reveal', label: '在文件管理器中显示', icon: 'folderOpen', onSelect: () => { void p.store.revealPaneCwd(p.paneId); } },
       { separator: true },
+      { id: 'float', label: p.floating ? '归位至平铺分屏' : '弹出为画中画浮窗 (PiP)', icon: 'copy', shortcut: 'Ctrl+B F', onSelect: () => { p.store.toggleFloatPane(p.paneId); } },
       { id: 'zoom', label: p.zoomed ? '还原分屏' : '最大化预览', icon: p.zoomed ? 'minimize' : 'maximize', shortcut: chord('Mod+Shift+Enter'), onSelect: () => p.store.toggleZoom(p.paneId) },
       { id: 'close', label: '关闭预览窗格', icon: 'trash', shortcut: chord('Mod+W'), danger: true, onSelect: () => { void p.store.closePane(p.paneId); } },
     ];
@@ -153,17 +157,17 @@ export const PreviewPane = defineComponent({
       if (!m) return <View class="col grow bg-surface" />;
 
       const baseDir = m.mode === 'diff' ? m.target : dirname(m.target);
-      const canDragPane = p.split && !p.zoomed && Boolean(p.onHeaderDrag);
+      const canDragPane = (p.split || p.floating) && !p.zoomed && Boolean(p.onHeaderDrag);
 
       return (
         <ContextMenu items={menu()} class="col grow">
           <View
             ariaLabel={`预览 ${m.title}`}
-            class={`col grow bg-surface ${p.split && active.value ? 'border-1 border-accent' : 'border-1 border-line'}`}
+            class={`relative col grow rounded-8 bg-surface ${p.floating ? (active.value ? 'border-1 border-accent shadow-lg' : 'border-1 border-line shadow-lg') : (p.split && active.value ? 'border-1 border-accent' : 'border-1 border-line')}`}
             onClick={activate}
           >
-            {/* 顶部紧凑预览工具栏（分屏态下按住标题区即可跨窗格拖拽五向停靠或互换） */}
-            <View class="row items-center justify-between gap-8 px-10 h-34 bg-panel border-1 border-line">
+            {/* 顶部紧凑预览工具栏（分屏或悬浮态下按住标题区即可跨窗格拖拽停靠或上拖变标签页） */}
+            <View class="row items-center justify-between gap-8 px-10 h-32 bg-panel">
               <View
                 draggable={canDragPane}
                 onDrag={canDragPane ? (e: DragEvent) => p.onHeaderDrag?.(p.paneId, e) : undefined}
@@ -230,6 +234,20 @@ export const PreviewPane = defineComponent({
                   icon="refresh"
                   ariaLabel="刷新预览"
                   onClick={() => { void p.store.reloadPreviewPane(p.paneId, true); }}
+                />
+                <UiButton
+                  variant={p.floating ? 'secondary' : 'ghost'}
+                  size="xs"
+                  icon="copy"
+                  ariaLabel={p.floating ? '归位至平铺分屏' : '弹出为画中画浮窗'}
+                  onClick={() => { p.store.toggleFloatPane(p.paneId); }}
+                />
+                <UiButton
+                  variant={p.zoomed ? 'secondary' : 'ghost'}
+                  size="xs"
+                  icon={p.zoomed ? 'minimize' : 'maximize'}
+                  ariaLabel={p.zoomed ? '还原分屏' : '最大化预览'}
+                  onClick={() => { p.store.toggleZoom(p.paneId); }}
                 />
                 <UiButton
                   variant="ghost"

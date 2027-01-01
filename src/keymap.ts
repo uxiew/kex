@@ -40,6 +40,7 @@ export const NEX_SHORTCUTS: readonly NexShortcutDef[] = [
   { id: 'pane.splitRight', label: '向右垂直分屏', group: '分屏', chord: 'Mod+D', customizable: true },
   { id: 'pane.splitDown', label: '向下水平分屏', group: '分屏', chord: 'Mod+Shift+D', customizable: true },
   { id: 'pane.zoom', label: '最大化 / 还原当前分屏', group: '分屏', chord: 'Mod+Shift+Enter', customizable: true },
+  { id: 'pane.float', label: '悬浮画中画 (PiP) / 归位当前分屏窗格', group: '分屏', chord: 'Ctrl+B F' },
   { id: 'pane.close', label: '关闭当前分屏窗格（忙进程防误关）', group: '分屏', chord: 'Mod+W', customizable: true },
   { id: 'pane.leader', label: '前缀序列 (分屏 / 预览 / 诊断 / 静音 / 调整尺寸)', group: '分屏', chord: 'Ctrl+B', customizable: true },
   { id: 'preview.doc', label: '右侧分屏原生预览当前目录 README / 文档', group: '预览', chord: 'Ctrl+B M' },

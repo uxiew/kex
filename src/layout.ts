@@ -47,6 +47,33 @@ export interface LayoutSplitSeed {
 
 export type LayoutBlueprint = LayoutLeafSeed | LayoutSplitSeed;
 
+export interface StageRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface FloatingPaneSpec extends StageRect {
+  readonly paneId: number;
+  readonly minimized?: boolean;
+}
+
+export interface FloatingPaneSeed extends StageRect {
+  readonly leaf: LayoutLeafSeed;
+  readonly minimized?: boolean;
+}
+
+export interface SplitGutter extends StageRect {
+  readonly id: string;
+  readonly direction: SplitDirection;
+  readonly spanX: number;
+  readonly spanY: number;
+  readonly spanW: number;
+  readonly spanH: number;
+  readonly ratio: number;
+}
+
 let nextSplitSeq = 1;
 
 export function makeLeaf(paneId: number): PaneLeaf {
@@ -306,4 +333,81 @@ export function findAdjacentPane(root: LayoutNode, currentPaneId: number, dir: N
     }
   }
   return bestId;
+}
+
+/**
+ * 将递归二分分屏树确定性投影为扁平舞台像素坐标（leaves + gutters）：
+ * 所有窗格可在同一扁平容器中以稳定 key 常驻挂载，分屏、关闭、互换、悬浮与最大化均可直接走 C11 120Hz FLIP 几何插值而不触发组件卸载重挂。
+ */
+export function computeTiledLayout(
+  root: LayoutNode,
+  stageW: number,
+  stageH: number,
+  gap = 5,
+  minPane = 110,
+): { leaves: Map<number, StageRect>; gutters: SplitGutter[] } {
+  const leaves = new Map<number, StageRect>();
+  const gutters: SplitGutter[] = [];
+  const W = Math.max(120, Math.round(stageW));
+  const H = Math.max(80, Math.round(stageH));
+
+  const walk = (node: LayoutNode, x: number, y: number, w: number, h: number) => {
+    if (node.kind === 'leaf') {
+      leaves.set(node.paneId, {
+        x: Math.round(x),
+        y: Math.round(y),
+        width: Math.max(40, Math.round(w)),
+        height: Math.max(32, Math.round(h)),
+      });
+      return;
+    }
+    const horiz = node.direction === 'horizontal';
+    const span = horiz ? w : h;
+    const g = Math.min(gap, Math.max(1, Math.floor(span * 0.08)));
+    const usable = Math.max(40, span - g);
+    const rawRatio = node.ratio > 0 && node.ratio < 1
+      ? node.ratio
+      : (node.ratio >= 1 && usable > 0 ? node.ratio / usable : 0.5);
+    const ratio = Math.min(0.85, Math.max(0.15, rawRatio));
+    const minEff = Math.min(minPane, Math.floor(usable * 0.45));
+    const firstSpan = Math.min(usable - minEff, Math.max(minEff, Math.round(usable * ratio)));
+    const secondSpan = Math.max(20, usable - firstSpan);
+
+    if (horiz) {
+      walk(node.first, x, y, firstSpan, h);
+      gutters.push({
+        id: node.id,
+        direction: 'horizontal',
+        x: Math.round(x + firstSpan),
+        y: Math.round(y),
+        width: Math.max(5, g),
+        height: Math.round(h),
+        spanX: x,
+        spanY: y,
+        spanW: usable,
+        spanH: h,
+        ratio: firstSpan / usable,
+      });
+      walk(node.second, x + firstSpan + g, y, secondSpan, h);
+    } else {
+      walk(node.first, x, y, w, firstSpan);
+      gutters.push({
+        id: node.id,
+        direction: 'vertical',
+        x: Math.round(x),
+        y: Math.round(y + firstSpan),
+        width: Math.round(w),
+        height: Math.max(5, g),
+        spanX: x,
+        spanY: y,
+        spanW: w,
+        spanH: usable,
+        ratio: firstSpan / usable,
+      });
+      walk(node.second, x, y + firstSpan + g, w, secondSpan);
+    }
+  };
+
+  walk(root, 0, 0, W, H);
+  return { leaves, gutters };
 }
