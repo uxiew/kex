@@ -141,6 +141,9 @@ useTray(() => ({
     } else if (id === 'diag') {
       void showWindow();
       store.state.diagnosticsOpen = true;
+    } else if (id === 'quit') {
+      store.saveTopologyNow();
+      void quitApp();
     }
   },
 }));
@@ -229,7 +232,7 @@ onMounted(() => {
   stopAppMenu = onAppMenu(id => {
     if (id === 'menu.settings') store.state.settingsOpen = true;
     else if (id === 'menu.diagnostics') store.state.diagnosticsOpen = true;
-    else if (id === 'menu.quit') quitApp();
+    else if (id === 'menu.quit') { store.saveTopologyNow(); void quitApp(); }
     else if (id === 'menu.newWindow') void store.createWindow();
     else if (id === 'menu.reopenWindow') void store.reopenClosedWindow();
     else if (id === 'menu.newSession') void store.createSession();

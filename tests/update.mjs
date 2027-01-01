@@ -48,6 +48,9 @@ const APPID = `dev.kuaw.kextest${process.pid}`;
 async function make(version) {
   const dir = at(`src-${version}/kex`), pkg = JSON.parse(readFileSync(join(PROJECT_ROOT, 'package.json'), 'utf8'));
   cpSync(join(PROJECT_ROOT, 'src'), join(dir, 'src'), { recursive: true });
+  if (existsSync(join(PROJECT_ROOT, 'assets'))) {
+    cpSync(join(PROJECT_ROOT, 'assets'), join(dir, 'assets'), { recursive: true });
+  }
   const edit = (f, a, b) => { const s = readFileSync(join(dir, f), 'utf8'); if (!s.includes(a)) throw Error(`${f} 里找不到 ${a}`); writeFileSync(join(dir, f), s.replace(a, b)); };
   edit('src/App.vue', 'const store = createNexStore();', 'const store = ((globalThis as any).__kex = createNexStore());');
   if (version !== '0.1.0') edit('src/Sidebar.tsx', '新建会话', `新建会话 ${version}`); // 相当于改了一行业务代码

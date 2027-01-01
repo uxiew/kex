@@ -5,9 +5,9 @@
 import { computed, reactive, watch } from 'vue';
 import {
   APP_ICON_VARIANTS, basename, clipboard, createStorage, dirname, extname, fs, generateAppIconPngUri,
-  getWindowState, joinPath, notify, openFileDialog, os, playSoundCue, pty, requestUserAttention, setAppBadge, setAppIcon,
-  setMotionProfile, setWindowAlwaysOnTop, setWindowMinSize, setWindowTitle, setWindowTitlebar,
-  shell, showWindow, toggleWindowFullscreen,
+  getWindowState, joinPath, notify, onAppLifecycle, onTrayEvent, openFileDialog, os, playSoundCue, pty,
+  requestUserAttention, setAppBadge, setAppIcon, setMotionProfile, setWindowAlwaysOnTop, setWindowMinSize,
+  setWindowTitle, setWindowTitlebar, shell, showWindow, toggleWindowFullscreen,
   type AgentBlockKind, type AgentState, type AppIconVariantId, type MotionProfile,
   type PtyCursorShape, type PtyPaneMeta, type PtyServerInfo, type SystemSoundCue, type WindowTitlebarStyle,
 } from '@kuaw/native';
@@ -365,9 +365,15 @@ export function createNexStore() {
     state.activities.reduce((acc, a) => acc + (a.read ? 0 : 1), 0),
   );
 
+  function fallbackLaunchCwd(): string {
+    const cwd = os.cwd();
+    if (cwd && cwd !== '/') return cwd;
+    return os.homedir() || cwd || '/';
+  }
+
   function activeWorkingDirectory(): string {
     const id = activePaneId.value;
-    if (id > 0) return state.panes[id]?.cwd || os.cwd();
+    if (id > 0) return state.panes[id]?.cwd || seededCwds.get(id) || fallbackLaunchCwd();
     if (id < 0) {
       const pv = state.previews[id];
       if (pv) return pv.mode === 'diff' ? pv.target : dirname(pv.target);
@@ -375,9 +381,12 @@ export function createNexStore() {
     const win = activeWindow.value;
     if (win) {
       const firstPty = collectPaneIds(win.root).find(p => p > 0);
-      if (firstPty && state.panes[firstPty]?.cwd) return state.panes[firstPty]!.cwd;
+      if (firstPty) {
+        const hit = state.panes[firstPty]?.cwd || seededCwds.get(firstPty);
+        if (hit) return hit;
+      }
     }
-    return os.cwd();
+    return fallbackLaunchCwd();
   }
 
   function savePrefs(): void {
@@ -420,6 +429,10 @@ export function createNexStore() {
     if (!exists) return;
     state.prefs.appIconId = variantId;
     if (persist) savePrefs();
+    if (variantId === 'blue-black' && os.platform() === 'macos') {
+      await setAppIcon(null);
+      return;
+    }
     const uri = generateAppIconPngUri(variantId);
     await setAppIcon(uri);
   }
@@ -448,8 +461,8 @@ export function createNexStore() {
       }
     }
     return {
-      cwd: resumes.get(pid)?.cwd || state.panes[pid]?.cwd || os.cwd(),
-      title: state.panes[pid]?.title || fallbackTitle,
+      cwd: resumes.get(pid)?.cwd || state.panes[pid]?.cwd || seededCwds.get(pid) || fallbackLaunchCwd(),
+      title: state.panes[pid]?.title || seededTitles.get(pid) || fallbackTitle,
       run: resumes.get(pid)?.argv,
     };
   }
@@ -486,6 +499,10 @@ export function createNexStore() {
   }
 
   function saveTopologyNow(): void {
+    if (topoTimer) {
+      clearTimeout(topoTimer);
+      topoTimer = undefined;
+    }
     if (!state.ready) return;
     if (!state.prefs.restoreSessions) {
       storage.delete('topology');
@@ -522,24 +539,39 @@ export function createNexStore() {
 
   // ---------- 重启后接着跑程序 ----------
   const resumes = new Map<number, ResumePlan>(), leaving = new Map<number, ReturnType<typeof setTimeout>>();
+  const bootGraceUntil = new Map<number, number>();
+  const seededCwds = new Map<number, string>();
+  const seededTitles = new Map<number, string>();
 
   function trackResume(m: PtyPaneMeta): boolean {
+    if (m.cwd) seededCwds.set(m.id, m.cwd);
+    if (m.title) seededTitles.set(m.id, m.title);
     const plan = state.prefs.resumePrograms ? planResume(m.foreground, state.prefs.resumeExtra) : null, old = resumes.get(m.id);
     if (plan) {
+      bootGraceUntil.delete(m.id);
       clearTimeout(leaving.get(m.id));
       leaving.delete(m.id);
       if (JSON.stringify(plan) === JSON.stringify(old)) return false;
       resumes.set(m.id, plan);
       return true;
     }
-    if (old && !leaving.has(m.id)) leaving.set(m.id, setTimeout(() => { forgetResume(m.id); scheduleSaveTopology(); }, 2000));
+    if (old && m.alive && (bootGraceUntil.get(m.id) ?? 0) > Date.now()) {
+      return false;
+    }
+    bootGraceUntil.delete(m.id);
+    if (old && !leaving.has(m.id)) leaving.set(m.id, setTimeout(() => { forgetResume(m.id, true); scheduleSaveTopology(); }, 2000));
     return false;
   }
 
-  function forgetResume(paneId: number): void {
+  function forgetResume(paneId: number, keepSeedMeta = false): void {
     clearTimeout(leaving.get(paneId));
     leaving.delete(paneId);
     resumes.delete(paneId);
+    bootGraceUntil.delete(paneId);
+    if (!keepSeedMeta) {
+      seededCwds.delete(paneId);
+      seededTitles.delete(paneId);
+    }
   }
 
   function selectTheme(themeId: string, persist = true): void {
@@ -1249,23 +1281,48 @@ export function createNexStore() {
 
   async function hydrateSeedLeaf(leaf: { cwd?: string; title?: string; run?: readonly string[]; preview?: PreviewLeafSeed }, sid: string, wid: string): Promise<number> {
     if (leaf.preview) {
-      return allocatePreviewSeed(leaf.preview);
+      try {
+        return await allocatePreviewSeed(leaf.preview);
+      } catch {
+        // 预览目标失效时降级为工作目录终端，绝不中断整棵会话树恢复
+      }
     }
     const dirOk = !!leaf.cwd && !!fs.stat(leaf.cwd)?.isDirectory;
-    const run = dirOk && state.prefs.resumePrograms && Array.isArray(leaf.run)
-      ? toShellLine(leaf.run, state.prefs.defaultShell || os.env('SHELL') || '')
+    const targetCwd = dirOk ? leaf.cwd! : fallbackLaunchCwd();
+    const hasRun = dirOk && state.prefs.resumePrograms && Array.isArray(leaf.run) && leaf.run.length > 0;
+    const run = hasRun
+      ? toShellLine(leaf.run!, state.prefs.defaultShell || os.env('SHELL') || '')
       : null;
-    const meta = await pty.spawn({
-      cols: 100,
-      rows: 30,
-      scrollback: state.prefs.scrollback,
-      cwd: dirOk ? leaf.cwd : os.cwd(),
-      shell: state.prefs.defaultShell || undefined,
-      typeAtPrompt: run ?? undefined,
-      sessionId: sid,
-      windowId: wid,
-      title: leaf.title,
-    });
+    let meta: PtyPaneMeta;
+    try {
+      meta = await pty.spawn({
+        cols: 100,
+        rows: 30,
+        scrollback: state.prefs.scrollback,
+        cwd: targetCwd,
+        shell: state.prefs.defaultShell || undefined,
+        typeAtPrompt: run ?? undefined,
+        sessionId: sid,
+        windowId: wid,
+        title: leaf.title,
+      });
+    } catch {
+      meta = await pty.spawn({
+        cols: 100,
+        rows: 30,
+        scrollback: state.prefs.scrollback,
+        cwd: fallbackLaunchCwd(),
+        sessionId: sid,
+        windowId: wid,
+        title: leaf.title,
+      });
+    }
+    seededCwds.set(meta.id, targetCwd);
+    if (leaf.title) seededTitles.set(meta.id, leaf.title);
+    if (hasRun && run) {
+      resumes.set(meta.id, { argv: [...leaf.run!], cwd: targetCwd });
+      bootGraceUntil.set(meta.id, Date.now() + 8000);
+    }
     return meta.id;
   }
 
@@ -2240,27 +2297,33 @@ export function createNexStore() {
         if (!wSeed?.tree) continue;
         const wid = `win-${windowSeq++}`;
         let firstPaneId = 0;
-        const root = await hydrateLayoutBlueprint(wSeed.tree, async leaf => {
-          const id = await hydrateSeedLeaf(leaf, sid, wid);
-          if (!firstPaneId) firstPaneId = id;
-          if (id > 0) await refreshPanes();
-          return id;
-        });
+        let root: LayoutNode;
+        try {
+          root = await hydrateLayoutBlueprint(wSeed.tree, async leaf => {
+            const id = await hydrateSeedLeaf(leaf, sid, wid);
+            if (!firstPaneId) firstPaneId = id;
+            return id;
+          });
+        } catch {
+          continue;
+        }
         const floatingPanes: FloatingPaneSpec[] = [];
         if (Array.isArray(wSeed.floating)) {
           for (const fsSeed of wSeed.floating) {
             if (!fsSeed?.leaf) continue;
-            const fid = await hydrateSeedLeaf(fsSeed.leaf, sid, wid);
-            if (fid) {
-              floatingPanes.push({
-                paneId: fid,
-                x: Number(fsSeed.x) || 24,
-                y: Number(fsSeed.y) || 34,
-                width: Math.max(240, Number(fsSeed.width) || 460),
-                height: Math.max(160, Number(fsSeed.height) || 320),
-                minimized: Boolean(fsSeed.minimized),
-              });
-            }
+            try {
+              const fid = await hydrateSeedLeaf(fsSeed.leaf, sid, wid);
+              if (fid) {
+                floatingPanes.push({
+                  paneId: fid,
+                  x: Number(fsSeed.x) || 24,
+                  y: Number(fsSeed.y) || 34,
+                  width: Math.max(240, Number(fsSeed.width) || 460),
+                  height: Math.max(160, Number(fsSeed.height) || 320),
+                  minimized: Boolean(fsSeed.minimized),
+                });
+              }
+            } catch {}
           }
         }
         if (firstPaneId) {
@@ -2292,6 +2355,7 @@ export function createNexStore() {
     state.sessions.push(...restoredSessions);
     const sessIdx = Math.min(restoredSessions.length - 1, Math.max(0, topo.activeSessionIndex || 0));
     state.activeSessionId = restoredSessions[sessIdx]!.id;
+    await refreshPanes();
     return true;
   }
 
@@ -2413,12 +2477,24 @@ export function createNexStore() {
       try {
         state.ptyBackend = pty.info().backend;
       } catch {}
-      const srv: PtyServerInfo = await pty.ensureServer();
-      state.serverPort = srv.port;
-      state.nexHome = srv.nexHome;
-      state.cliBin = srv.cliBin;
+      try {
+        const srv: PtyServerInfo = await pty.ensureServer();
+        state.serverPort = srv.port;
+        state.nexHome = srv.nexHome;
+        state.cliBin = srv.cliBin;
+      } catch {}
 
       stops.push(
+        onAppLifecycle(ev => {
+          if (ev.state === 'inactive' || ev.state === 'background') {
+            saveTopologyNow();
+          }
+        }),
+        onTrayEvent(ev => {
+          if (ev.action === 'close-hidden') {
+            saveTopologyNow();
+          }
+        }),
         pty.on('meta', ({ paneId }) => {
           if (helperPanes.has(paneId)) return;
           void refreshPanes();
@@ -2582,8 +2658,8 @@ export function createNexStore() {
               void pty.setMeta(paneId, { sessionId: targetSess.id, windowId: targetWin.id });
             }
           }
-          void refreshPanes();
-          scheduleSaveTopology();
+          saveTopologyNow();
+          void refreshPanes().then(saveTopologyNow);
         }),
         pty.on('cli_action', payload => {
           handleCliAction(payload);
@@ -2608,13 +2684,11 @@ export function createNexStore() {
 
   function dispose(): void {
     for (const t of leaving.values()) clearTimeout(t);
+    leaving.clear();
     for (const pid of helperPanes) void pty.close(pid).catch(() => {});
     helperPanes.clear();
     autoCloseHelpers.clear();
-    if (topoTimer) {
-      clearTimeout(topoTimer);
-      saveTopologyNow();
-    }
+    saveTopologyNow();
     while (stops.length) stops.pop()!();
   }
 

@@ -125,6 +125,9 @@ export function buildRelease(argv = process.argv.slice(2)) {
   try {
     mkdirSync(stageAppDir, { recursive: true });
     cpSync(join(PROJECT_ROOT, 'src'), join(stageAppDir, 'src'), { recursive: true });
+    if (existsSync(join(PROJECT_ROOT, 'assets'))) {
+      cpSync(join(PROJECT_ROOT, 'assets'), join(stageAppDir, 'assets'), { recursive: true });
+    }
     cpSync(join(PROJECT_ROOT, 'tsconfig.json'), join(stageAppDir, 'tsconfig.json'));
     const nm = join(PROJECT_ROOT, 'node_modules');
     if (existsSync(nm)) {

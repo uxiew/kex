@@ -144,6 +144,28 @@ try {
     await h.quit();
     if (dump.rejects || h.err) assertGate(`第 ${round} 次重启没有内存错误`, false, { rejects: dump.rejects, err: h.err });
   }
+
+  // ---------- 慢 .zshrc 冷启动保护 + 退出前 0ms 零延迟同步刷盘回归 ----------
+  {
+    const runsBeforeSlow = savedRuns().join('\n');
+    const rcOrig = readFileSync(at('zd/.zshrc'), 'utf8');
+    writeFileSync(at('zd/.zshrc'), `sleep 0.7\n${rcOrig}`);
+    const hSlow = launch(hlAsan, ['--size', '1280x820', bundle], env);
+    await hSlow.cmd('start');
+    // 在 .zshrc 仍在 sleep、shell 尚未给出提示符且未执行 typeAtPrompt 时新建标签并立即退出（不等待 120ms 防抖）
+    await hSlow.cmd('key Mod+t');
+    await hSlow.quit();
+    writeFileSync(at('zd/.zshrc'), rcOrig);
+
+    const runsAfterQuickExit = savedRuns().join('\n');
+    const rawSaved = readFileSync(stored(), 'utf8');
+    const hasQuickTab = (rawSaved.match(/"kind"\s*:\s*"leaf"/g) ?? []).length >= Object.keys(scenes).length + 2;
+    assertGate(
+      '慢 .zshrc 冷启动期间新建标签并零延迟退出：原会话待恢复命令与目录不被冲掉，且退出前未到防抖期的新标签同步落盘',
+      runsBeforeSlow.length > 0 && runsAfterQuickExit === runsBeforeSlow && hasQuickTab,
+      { runsBeforeSlow, runsAfterQuickExit, hasQuickTab },
+    );
+  }
 } catch (e) {
   assertGate('重启后接着跑程序', false, e.message);
 }

@@ -45,8 +45,10 @@ const packRes = spawnSync(process.execPath, [tc.cliBin, 'npm-pack', '--out', tgz
 });
 assertGate('从 kuaw 打包 @kuaw/* 正式 npm 产物成功', packRes.status === 0, `${packRes.stdout}${packRes.stderr}`.slice(-800));
 
-for (const rel of ['package.json', 'tsconfig.json', 'scripts', 'src']) {
-  cpSync(join(PROJECT_ROOT, rel), join(standaloneRoot, rel), { recursive: true });
+for (const rel of ['package.json', 'tsconfig.json', 'assets', 'scripts', 'src']) {
+  if (existsSync(join(PROJECT_ROOT, rel))) {
+    cpSync(join(PROJECT_ROOT, rel), join(standaloneRoot, rel), { recursive: true });
+  }
 }
 
 const nm = join(standaloneRoot, 'node_modules');
@@ -147,7 +149,7 @@ assertGate(
   relRes.status === 0 &&
     pkgBefore === pkgAfter &&
     manifest?.version === JSON.parse(pkgBefore).version &&
-    manifest?.version === '0.8.2' &&
+    manifest?.version === '0.8.3' &&
     manifest?.appId === 'dev.kuaw.kex' &&
     hasDelta &&
     sumsValid,
