@@ -4,6 +4,7 @@
 // - 换主题时界面和终端一起变，不用重开。
 import { defineTheme, setTheme } from '@kuaw/vue';
 import { UI_DARK_TOKENS, UI_LIGHT_TOKENS } from '@kuaw/ui';
+import { syncKuavNexTheme } from './kuav/index.ts';
 
 export interface NexTheme {
   readonly id: string;
@@ -232,6 +233,7 @@ export function applyNexTheme(theme: NexTheme): void {
     termBg: theme.background,
   });
   setTheme(key);
+  syncKuavNexTheme(theme);
 }
 
 /**

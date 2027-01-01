@@ -3,6 +3,7 @@
 import { computed } from 'vue';
 import { Text, View } from '@kuaw/vue';
 import { UiButton } from '@kuaw/ui';
+import { KuavProgress } from './kuav/index.ts';
 import type { NexStore } from './store.ts';
 import { VERSION } from './update.ts';
 
@@ -34,11 +35,18 @@ const next = computed(() => {
 </script>
 
 <template>
-  <View class="row items-center justify-between gap-12 p-10 rounded-7 bg-control border-1 border-line">
-    <View class="col gap-2 grow">
-      <Text class="text-12 bold text-text">Kex {{ VERSION }}</Text>
-      <Text v-if="note" class="text-11 text-muted wrap">{{ note }}</Text>
+  <View class="col gap-6 p-10 rounded-7 bg-control border-1 border-line">
+    <View class="row items-center justify-between gap-12">
+      <View class="col gap-2 grow">
+        <Text class="text-12 bold text-text">Kex {{ VERSION }}</Text>
+        <Text v-if="note" class="text-11 text-muted wrap">{{ note }}</Text>
+      </View>
+      <UiButton v-if="next" variant="outline" size="xs" :label="next.label" :disabled="next.busy" @click="next.go" />
     </View>
-    <UiButton v-if="next" variant="outline" size="xs" :label="next.label" :disabled="next.busy" @click="next.go" />
+    <KuavProgress
+      v-if="up && up.status.value === 'downloading'"
+      :percentage="Math.round(up.progress.value?.percent ?? 0)"
+      status="info"
+    />
   </View>
 </template>

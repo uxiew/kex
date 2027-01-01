@@ -1,9 +1,9 @@
 // 终端窗格组件（<TerminalPane>）：
-// - 支持 Compact（沉浸无工具栏，仅在智能体待处理或检测到本地开发监听端口时浮出右上角轻量胶囊）与 Comfortable（顶部 26px 原生状态与端口快捷栏）双形态；
+// - 支持 Compact（沉浸无工具栏，仅在智能体待处理或检测到本地开发监听端口时浮出右上角轻量胶囊）与 Comfortable（顶部 26px 原生状态与端口快捷栏，支持按住跨分屏拖拽停靠）双形态；
 // - 屏幕内容、键盘、输入法、选字、滚动全部由 <Terminal> 在 C 微内核里直接渲染处理。
-import { computed, defineComponent, nextTick, onMounted, ref, shallowRef, watch } from 'vue';
+import { computed, defineComponent, nextTick, onMounted, ref, shallowRef, watch, type PropType } from 'vue';
 import { basename, pty, type PtyTheme } from '@kuaw/native';
-import { Terminal, Text, Tooltip, View, type TerminalHandle } from '@kuaw/vue';
+import { Terminal, Text, Tooltip, View, type DragEvent, type TerminalHandle } from '@kuaw/vue';
 import { ContextMenu, Progress, Tag, UiIcon, type UiMenuItem } from '@kuaw/ui';
 import { APP_KEYS } from './keymap.ts';
 import { stateDotClass, type NexStore, type NexWindow } from './store.ts';
@@ -17,6 +17,7 @@ export const TerminalPane = defineComponent({
     zoomed: { type: Boolean, default: false },
     /** 旁边还有别的窗格：没焦点的要压暗，不然看不出按键会进哪一个 */
     split: { type: Boolean, default: false },
+    onHeaderDrag: { type: Function as PropType<(paneId: number, e: DragEvent) => void>, default: undefined },
   },
   setup(p) {
     const term = ref<TerminalHandle | null>(null);
@@ -76,6 +77,7 @@ export const TerminalPane = defineComponent({
       const ports = m?.ports ?? [];
       const comfortable = st.prefs.paneStyle === 'comfortable';
       const durSec = m && m.lastCommandMs >= 1000 ? `${(m.lastCommandMs / 1000).toFixed(1)}s` : '';
+      const canDragPane = p.split && !p.zoomed && Boolean(p.onHeaderDrag);
 
       return (
         <ContextMenu items={menu()} class="col grow">
@@ -90,7 +92,11 @@ export const TerminalPane = defineComponent({
                 class={`row items-center justify-between gap-8 px-10 h-26 bg-panel border-1 ${p.split && active.value ? 'border-accent' : 'border-line'}`}
                 onClick={() => { if (!active.value) p.store.focusPane(p.paneId); }}
               >
-                <View class="row items-center gap-6 grow">
+                <View
+                  draggable={canDragPane}
+                  onDrag={canDragPane ? (e: DragEvent) => p.onHeaderDrag?.(p.paneId, e) : undefined}
+                  class="row items-center gap-6 grow"
+                >
                   <View class={`w-7 h-7 rounded-4 ${m?.alive ? (stateDotClass(m.agentState) || (active.value ? 'bg-accent' : 'bg-muted')) : 'bg-muted'}`} />
                   <Text class="text-11 bold text-text ellipsis max-w-180">
                     {m?.title || basename(m?.cwd ?? '') || `终端 #${p.paneId}`}
@@ -120,6 +126,7 @@ export const TerminalPane = defineComponent({
                       ariaLabel="向右分屏"
                       class="row items-center justify-center w-20 h-20 rounded-4"
                       hoverClass="bg-control"
+                      activeClass="bg-select"
                       onClick={(e: { stopPropagation: () => void }) => { e.stopPropagation(); p.store.focusPane(p.paneId); void p.store.splitActivePane('right'); }}
                     >
                       <UiIcon name="splitHorizontal" size={11} class="text-muted" />
@@ -131,6 +138,7 @@ export const TerminalPane = defineComponent({
                       ariaLabel={p.zoomed ? '还原分屏' : '最大化窗格'}
                       class="row items-center justify-center w-20 h-20 rounded-4"
                       hoverClass="bg-control"
+                      activeClass="bg-select"
                       onClick={(e: { stopPropagation: () => void }) => { e.stopPropagation(); p.store.toggleZoom(p.paneId); }}
                     >
                       <UiIcon name={p.zoomed ? 'minimize' : 'maximize'} size={11} class="text-muted" />
@@ -142,6 +150,7 @@ export const TerminalPane = defineComponent({
                       ariaLabel="关闭窗格"
                       class="row items-center justify-center w-20 h-20 rounded-4"
                       hoverClass="bg-control"
+                      activeClass="bg-dangerBg"
                       onClick={(e: { stopPropagation: () => void }) => { e.stopPropagation(); void p.store.requestClosePane(p.paneId, 'ui'); }}
                     >
                       <UiIcon name="close" size={11} class="text-muted" />

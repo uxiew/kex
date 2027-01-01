@@ -93,6 +93,7 @@ export const Sidebar = defineComponent({
                     ariaLabel={`切换会话 ${sess.name}`}
                     class={`col gap-3 px-10 py-8 rounded-6 ${active ? 'bg-control' : ''}`}
                     hoverClass="bg-control"
+                    activeClass="bg-select"
                     onClick={() => p.store.focusSession(sess.id)}
                   >
                     <View class="row items-center gap-6">
@@ -131,6 +132,7 @@ export const Sidebar = defineComponent({
           ariaLabel="新建终端会话"
           class="row items-center gap-8 px-10 h-30 rounded-6"
           hoverClass="bg-control"
+          activeClass="bg-select"
           onClick={() => { void p.store.createSession(); }}
         >
           <UiIcon name="plus" size={12} class="text-muted" />

@@ -94,7 +94,7 @@ import {
     entryPoints: [join(PROJECT_ROOT, 'src/preview.ts')],
     plugins: [aliasPlugin()],
   });
-  const { detectArtifactKind, parseMarkdownDocument, parseUnifiedDiff, segmentDiffHunkLines } = await import(pathToFileURL(previewModOut).href);
+  const { buildSplitDiffRows, detectArtifactKind, parseMarkdownDocument, parseUnifiedDiff, segmentDiffHunkLines } = await import(pathToFileURL(previewModOut).href);
   const mdAst = parseMarkdownDocument([
     '---',
     'name: kex-skill',
@@ -125,8 +125,9 @@ import {
   const addSpan = hLines[2]?.spans?.[0];
   const chunks = segmentDiffHunkLines(hLines, 'src/a.ts:0', 3);
   const foldChunk = chunks.find(c => c.kind === 'fold');
+  const splitRows = buildSplitDiffRows(hLines);
   assertGate(
-    '零 WebView 原生混排预览解析器：精准解析 Markdown、Unified Git Diff 行内词级差异着色 (Word Diff) 与未改动上下文折叠',
+    '零 WebView 原生混排预览解析器：精准解析 Markdown、@kuaw/ui DiffView 单/双栏并排对齐、行内词级差异着色 (Word Diff) 与未改动上下文折叠',
     detectArtifactKind('README.md') === 'markdown' &&
       detectArtifactKind('shot.png') === 'image' &&
       detectArtifactKind('fix.patch') === 'diff' &&
@@ -140,8 +141,10 @@ import {
       diffAst.files[0]?.path === 'src/a.ts' && diffAst.files[0]?.hunks[0]?.startNewLine === 10 &&
       hLines[1]?.text.slice(delSpan?.start, delSpan?.end) === '2' &&
       hLines[2]?.text.slice(addSpan?.start, addSpan?.end) === '3' &&
+      splitRows[1]?.left?.kind === 'del' && splitRows[1]?.right?.kind === 'add' &&
+      splitRows[2]?.left === null && splitRows[2]?.right?.kind === 'add' &&
       foldChunk?.count === 4,
-    { mdKinds: mdAst.map(b => b.kind), delSpan, addSpan, foldChunk },
+    { mdKinds: mdAst.map(b => b.kind), delSpan, addSpan, foldChunk, splitSample: splitRows.slice(0, 3) },
   );
 }
 
@@ -371,15 +374,37 @@ await buildHost();
   for (let i = 0; i < 40 && !(await h3.text()).some(s => s.includes('MARKDOWN')); i++) await h3.cmd('wait 50');
   const diffRes = cli3('diff', PROJECT_ROOT, '--head', '--split', 'below');
   for (let i = 0; i < 60 && !(await h3.text()).some(s => s.includes('GIT DIFF') && s.includes('HEAD 提交')); i++) await h3.cmd('wait 60');
+  await h3.cmd('click 双栏');
+  await h3.cmd('wait 60');
   const uiPreview = await h3.text();
   const previewOk = prevRes.status === 0 && diffRes.status === 0 &&
     uiPreview.some(s => s.includes('README.md')) &&
     uiPreview.some(s => s.includes('MARKDOWN')) &&
     uiPreview.some(s => s.includes('核心特性')) &&
     uiPreview.some(s => s.includes('GIT DIFF')) &&
+    uiPreview.some(s => s.includes('双栏')) &&
     uiPreview.some(s => s.includes('HEAD 提交'));
 
-  // v0.5.0 监听端口发现、运行时诊断抽屉 (Ctrl+B I)、Comfortable 窗格形态切换与 Coding Agents 技能一键安装
+  // v0.7.0 后台窗口标签向下拖入主工作区右侧热区无损并入分屏（5-Zone Drag-to-Dock）
+  const bgTab = ((await h3.cmd('axtree')).items ?? []).find(x => x.label?.startsWith('标签 ') && x.label.includes('deploy-tab'));
+  const panesBeforeDock = panes3().length;
+  if (bgTab) {
+    await h3.cmd(`move ${Math.round(bgTab.x + 16)} ${Math.round(bgTab.y + 10)}`);
+    await h3.cmd(`drag ${Math.round(bgTab.x + 16)} ${Math.round(bgTab.y + 10)} 1180 420 10`);
+  }
+  let tabsAfterDock = ((await h3.cmd('axtree')).items ?? []).filter(x => x.label?.startsWith('标签 '));
+  for (let i = 0; i < 40 && tabsAfterDock.length > 1; i++) {
+    await h3.cmd('wait 50');
+    tabsAfterDock = ((await h3.cmd('axtree')).items ?? []).filter(x => x.label?.startsWith('标签 '));
+  }
+  let panesAfterDock = panes3().length;
+  for (let i = 0; i < 20 && panesAfterDock !== panesBeforeDock; i++) {
+    await h3.cmd('wait 40');
+    panesAfterDock = panes3().length;
+  }
+  const dockTabOk = Boolean(bgTab) && tabsAfterDock.length === 1 && panesAfterDock === panesBeforeDock;
+
+  // v0.5.0+ 监听端口发现、运行时诊断抽屉 (Ctrl+B I)、Comfortable 窗格形态切换与 Coding Agents 技能一键安装
   const portSrvCmd = `${process.execPath} --input-type=module -e "import net from 'node:net';const s=net.createServer();s.listen(0,'127.0.0.1',()=>{console.log('KEX_PORT:'+s.address().port);setInterval(()=>{},900000);});"`;
   const pSrv = Number((cli3('run', '--split', 'right', '--no-focus', '--title', 'dev-srv', '--', portSrvCmd).stdout || '').trim());
   let livePort = 0;
@@ -414,10 +439,18 @@ await buildHost();
   for (let i = 0; i < 50 && !(await h3.text()).some(s => s.includes(`:${livePort}`)); i++) {
     await h3.cmd('wait 60');
   }
+  await h3.cmd('click 刷新扫描');
+  await h3.cmd('wait 80');
   const uiDiag = await h3.text();
+  const kuavDiagOk =
+    uiDiag.some(s => s.includes('Kuav Zero-VDOM 蓝图遥测')) &&
+    uiDiag.some(s => s.includes('1 活跃端口')) &&
+    uiDiag.some(s => s.includes('Ctrl+B I'));
   const v05Ok = livePort > 0 && portsQuiet.includes(String(livePort)) && skillsInstalledOk &&
-    uiDiag.some(s => s.includes('v0.6.0')) &&
+    kuavDiagOk &&
+    uiDiag.some(s => s.includes('v0.7.0')) &&
     uiDiag.some(s => s.includes('95ms 弹簧跟随')) &&
+    uiDiag.some(s => s.includes('Split（双栏并排 + 词级 LCS）')) &&
     uiDiag.some(s => s.includes('Comfortable')) &&
     uiDiag.some(s => s.includes(`:${livePort}`));
   await h3.cmd('key Escape');
@@ -427,11 +460,11 @@ await buildHost();
   await h3.quit();
 
   assertGate(
-    'Kex v0.6.0 高频工作流、原生混排预览、120Hz 光标弹簧遥测、实时端口诊断与技能安装（ASan + UBSan）全通过',
+    'Kex v0.7.0 高频工作流、@kuaw/ui DiffView 双栏切换、标签五向拖拽停靠、120Hz 光标弹簧遥测、实时端口诊断与技能安装（ASan + UBSan）全通过',
     skillOut.includes('kex-terminal-orchestration') &&
-      renamedOk && survivedFirstClose && warnShown && closedOnSecond && reopenedOk && focusAfterJump && previewOk && v05Ok &&
+      renamedOk && survivedFirstClose && warnShown && closedOnSecond && reopenedOk && focusAfterJump && previewOk && dockTabOk && v05Ok &&
       dump3.rejects === 0 && h3.err === '',
-    { skillOk: skillOut.includes('kex-terminal-orchestration'), renamedOk, survivedFirstClose, warnShown, closedOnSecond, reopenedOk, focusAfterJump, previewOk, livePort, portsQuiet, skillsInstalledOk, v05Ok, uiDiagSample: uiDiag.slice(-25), rejects: dump3.rejects, err: h3.err },
+    { skillOk: skillOut.includes('kex-terminal-orchestration'), renamedOk, survivedFirstClose, warnShown, closedOnSecond, reopenedOk, focusAfterJump, previewOk, dockTabOk, livePort, portsQuiet, skillsInstalledOk, v05Ok, uiDiagSample: uiDiag.slice(-25), rejects: dump3.rejects, err: h3.err },
   );
 }
 

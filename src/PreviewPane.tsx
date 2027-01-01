@@ -1,19 +1,31 @@
 // 分屏树内的原生非 PTY 混排预览窗格（<PreviewPane>）：
 // - 支持 Markdown 富文本排版（含标题导航、代码块一键复制或发送到相邻终端、表格、清单、本地图片、相对链接点击跳转）；
-// - 支持 Git Diff 双模实时对比（未提交工作区变更 vs HEAD 最近一次提交，点击任意变更行直达编辑器对应行号）；
+// - 支持基于 @kuaw/ui <DiffView> 的 Git Diff 双模实时对比（未提交工作区变更 vs HEAD 最近一次提交，支持 单栏 Unified / 双栏 Split 切换与持久化、词元 LCS 词级差异高亮、长上下文折叠及行点击直达编辑器）；
 // - 支持带行号源码着色与剪贴板/本地截图查看，并在磁盘文件修改后自动热重载。
-import { computed, defineComponent, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
-import { basename, clipboard, dirname, extname, fs, joinPath } from '@kuaw/native';
+import { computed, defineComponent, onBeforeUnmount, onMounted, shallowRef, type PropType } from 'vue';
+import { clipboard, dirname, extname, fs, joinPath } from '@kuaw/native';
 import {
-  highlightMatches, Image, Input, RichText, ScrollView, Text, View,
+  highlightMatches, Image, Input, RichText, ScrollView, Text, View, type DragEvent,
 } from '@kuaw/vue';
-import { Badge, ContextMenu, Empty, SegmentedControl, UiButton, UiIcon, useToast, type UiMenuItem } from '@kuaw/ui';
+import {
+  Badge, ContextMenu, DiffView, Empty, SegmentedControl, UiButton, UiIcon, useToast,
+  type DiffViewMode, type SegmentOption, type UiMenuItem,
+} from '@kuaw/ui';
 import { chord } from './keymap.ts';
 import {
-  detectArtifactKind, highlightSourceBlock, parseMarkdownDocument, parseUnifiedDiff, segmentDiffHunkLines,
-  type DiffLine,
+  detectArtifactKind, highlightSourceBlock, parseMarkdownDocument, parseUnifiedDiff,
 } from './preview.ts';
 import type { NexStore, NexWindow } from './store.ts';
+
+const DIFF_SCOPE_OPTIONS: readonly SegmentOption<'worktree' | 'head'>[] = [
+  { label: '工作区变更', value: 'worktree' },
+  { label: 'HEAD 提交', value: 'head' },
+];
+
+const DIFF_MODE_OPTIONS: readonly SegmentOption<DiffViewMode>[] = [
+  { label: '单栏', value: 'unified', icon: 'list' },
+  { label: '双栏', value: 'split', icon: 'columns' },
+];
 
 export const PreviewPane = defineComponent({
   name: 'PreviewPane',
@@ -23,12 +35,11 @@ export const PreviewPane = defineComponent({
     store: { type: Object as () => NexStore, required: true },
     zoomed: { type: Boolean, default: false },
     split: { type: Boolean, default: false },
+    onHeaderDrag: { type: Function as PropType<(paneId: number, e: DragEvent) => void>, default: undefined },
   },
   setup(p) {
     const toast = useToast();
     const filterQuery = shallowRef('');
-    const fileFilter = shallowRef('');
-    const expandedFolds = shallowRef<Record<string, boolean>>({});
     let watchTimer: ReturnType<typeof setInterval> | undefined;
 
     const meta = computed(() => p.store.state.previews[p.paneId]);
@@ -50,17 +61,6 @@ export const PreviewPane = defineComponent({
       const m = meta.value;
       if (!m || kind.value !== 'diff') return null;
       return parseUnifiedDiff(m.content);
-    });
-
-    const visibleDiffFiles = computed(() => {
-      const doc = diffDoc.value;
-      if (!doc) return [];
-      const q = filterQuery.value.trim().toLowerCase();
-      return doc.files.filter(f => {
-        if (fileFilter.value && f.path !== fileFilter.value) return false;
-        if (!q) return true;
-        return f.path.toLowerCase().includes(q) || f.hunks.some(h => h.lines.some(l => l.text.toLowerCase().includes(q)));
-      });
     });
 
     const codeModel = computed(() => {
@@ -93,60 +93,6 @@ export const PreviewPane = defineComponent({
       if (watchTimer) clearInterval(watchTimer);
     });
 
-    watch(() => [meta.value?.target, meta.value?.diffScope], () => {
-      fileFilter.value = '';
-      expandedFolds.value = {};
-    });
-
-    function toggleFold(id: string) {
-      expandedFolds.value = { ...expandedFolds.value, [id]: !expandedFolds.value[id] };
-    }
-
-    function renderDiffRow(targetDir: string, filePath: string, ln: DiffLine, key: string | number) {
-      const rowBg = ln.kind === 'add'
-        ? 'bg-#22c55e1f'
-        : ln.kind === 'del'
-          ? 'bg-#ef44441f'
-          : '';
-      const sign = ln.kind === 'add' ? '+' : ln.kind === 'del' ? '-' : ' ';
-      const textCol = ln.kind === 'add'
-        ? 'text-success'
-        : ln.kind === 'del'
-          ? 'text-danger'
-          : 'text-text';
-      const jumpLine = ln.newNo ?? ln.oldNo ?? 1;
-      const q = filterQuery.value.trim();
-      const rowSpans = ln.spans || q
-        ? [...(ln.spans ?? []), ...(q && ln.text ? highlightMatches(ln.text, q) : [])]
-        : undefined;
-      return (
-        <View
-          key={key}
-          role="button"
-          hoverClass="bg-select"
-          class={`row items-start px-8 py-1 gap-8 ${rowBg}`}
-          onClick={() => {
-            void p.store.openInConfiguredEditor(joinPath(targetDir, filePath), jumpLine, 1);
-          }}
-        >
-          <Text class="w-36 text-11 mono text-muted">
-            {ln.newNo !== null ? String(ln.newNo) : ln.oldNo !== null ? String(ln.oldNo) : ''}
-          </Text>
-          <Text class={`w-10 text-12 mono bold ${textCol}`}>{sign}</Text>
-          {rowSpans && rowSpans.length > 0 ? (
-            <RichText text={ln.text || ' '} spans={rowSpans} class={`text-12 mono ${textCol} wrap grow`} />
-          ) : (
-            <Text class={`text-12 mono ${textCol} wrap grow`}>{ln.text || ' '}</Text>
-          )}
-        </View>
-      );
-    }
-
-    const diffScopeOptions = [
-      { label: '工作区变更', value: 'worktree' },
-      { label: 'HEAD 提交', value: 'head' },
-    ];
-
     function activate() {
       if (!active.value) p.store.focusPane(p.paneId);
     }
@@ -164,7 +110,6 @@ export const PreviewPane = defineComponent({
       const m = meta.value;
       if (!m) return;
       const baseDir = m.mode === 'diff' ? m.target : dirname(m.target);
-      // 相对 Markdown 链接直接在当前预览窗格内无缝切换阅读
       if (!/^[a-zA-Z]+:\/\//.test(target) && /\.(md|markdown|png|jpg|jpeg|webp|diff|patch)(#.*)?$/i.test(target)) {
         const clean = target.split('#')[0]!;
         const nextPath = clean.startsWith('/') ? clean : joinPath(baseDir, clean);
@@ -179,6 +124,14 @@ export const PreviewPane = defineComponent({
     const menu = (): UiMenuItem[] => [
       { id: 'refresh', label: '刷新预览内容', icon: 'refresh', onSelect: () => { void p.store.reloadPreviewPane(p.paneId, true); } },
       { id: 'copy', label: '复制全文内容', icon: 'copy', shortcut: chord('Mod+C'), onSelect: () => { void p.store.copyPaneCapture(p.paneId); } },
+      ...(kind.value === 'diff'
+        ? [{
+            id: 'diff-mode',
+            label: p.store.state.prefs.diffViewMode === 'split' ? '切换为单栏 Unified 对比' : '切换为双栏 Split 并排对比',
+            icon: 'columns' as const,
+            onSelect: () => p.store.setDiffViewMode(p.store.state.prefs.diffViewMode === 'split' ? 'unified' : 'split'),
+          }]
+        : []),
       {
         id: 'edit',
         label: '在外部编辑器中打开',
@@ -200,6 +153,7 @@ export const PreviewPane = defineComponent({
       if (!m) return <View class="col grow bg-surface" />;
 
       const baseDir = m.mode === 'diff' ? m.target : dirname(m.target);
+      const canDragPane = p.split && !p.zoomed && Boolean(p.onHeaderDrag);
 
       return (
         <ContextMenu items={menu()} class="col grow">
@@ -208,15 +162,19 @@ export const PreviewPane = defineComponent({
             class={`col grow bg-surface ${p.split && active.value ? 'border-1 border-accent' : 'border-1 border-line'}`}
             onClick={activate}
           >
-            {/* 顶部紧凑预览工具栏 */}
+            {/* 顶部紧凑预览工具栏（分屏态下按住标题区即可跨窗格拖拽五向停靠或互换） */}
             <View class="row items-center justify-between gap-8 px-10 h-34 bg-panel border-1 border-line">
-              <View class="row items-center gap-6 grow">
+              <View
+                draggable={canDragPane}
+                onDrag={canDragPane ? (e: DragEvent) => p.onHeaderDrag?.(p.paneId, e) : undefined}
+                class="row items-center gap-6 grow"
+              >
                 <UiIcon
                   name={kind.value === 'diff' ? 'gitBranch' : kind.value === 'markdown' ? 'file' : 'fileCode'}
                   size={13}
                   class="text-accent"
                 />
-                <Text class="text-12 bold text-text ellipsis max-w-220">{m.title}</Text>
+                <Text class="text-12 bold text-text ellipsis max-w-200">{m.title}</Text>
                 <Badge
                   tone={kind.value === 'diff' ? 'warning' : 'accent'}
                   mono
@@ -233,8 +191,17 @@ export const PreviewPane = defineComponent({
               <View class="row items-center gap-6">
                 {kind.value === 'diff' ? (
                   <SegmentedControl
+                    modelValue={p.store.state.prefs.diffViewMode}
+                    options={DIFF_MODE_OPTIONS}
+                    size="xs"
+                    ariaLabel="Diff 单栏或双栏切换"
+                    onUpdate:modelValue={v => p.store.setDiffViewMode(v as DiffViewMode)}
+                  />
+                ) : null}
+                {kind.value === 'diff' ? (
+                  <SegmentedControl
                     modelValue={m.diffScope}
-                    options={diffScopeOptions}
+                    options={DIFF_SCOPE_OPTIONS}
                     size="xs"
                     onUpdate:modelValue={v => { void p.store.setPreviewDiffScope(p.paneId, v as 'worktree' | 'head'); }}
                   />
@@ -244,7 +211,7 @@ export const PreviewPane = defineComponent({
                     value={filterQuery.value}
                     placeholder="过滤 / 高亮…"
                     ariaLabel="预览内容过滤输入框"
-                    class="w-120 h-24 px-7 text-11 mono"
+                    class="w-116 h-24 px-7 text-11 mono"
                     onInput={(v: string) => { filterQuery.value = v; }}
                   />
                 ) : null}
@@ -444,126 +411,24 @@ export const PreviewPane = defineComponent({
                 })}
               </ScrollView>
             ) : kind.value === 'diff' && diffDoc.value ? (
-              <ScrollView selectable class="col grow p-12 gap-10">
-                {diffDoc.value.preamble ? (
-                  <View class="p-10 rounded-6 bg-panel border-1 border-line">
-                    <Text class="text-11 mono text-muted wrap">{diffDoc.value.preamble}</Text>
-                  </View>
-                ) : null}
-                {diffDoc.value.files.length > 1 ? (
-                  <View class="row items-center wrap gap-6">
-                    <UiButton
-                      variant={fileFilter.value === '' ? 'secondary' : 'outline'}
-                      size="xs"
-                      label={`全部文件 (${diffDoc.value.files.length})`}
-                      onClick={() => { fileFilter.value = ''; }}
-                    />
-                    {diffDoc.value.files.map(f => (
-                      <UiButton
-                        key={f.path}
-                        variant={fileFilter.value === f.path ? 'secondary' : 'outline'}
-                        size="xs"
-                        label={`${basename(f.path)} (+${f.adds}/-${f.dels})`}
-                        onClick={() => { fileFilter.value = fileFilter.value === f.path ? '' : f.path; }}
-                      />
-                    ))}
-                  </View>
-                ) : null}
-                {visibleDiffFiles.value.length === 0 ? (
-                  <Empty
-                    icon="checkCircle"
-                    title={m.diffScope === 'worktree' ? '当前工作区干净，无未提交变更' : '未找到匹配的变更块'}
-                    description={m.diffScope === 'worktree' ? '可点击右上角「HEAD 提交」查看最近一次提交的完整代码补丁' : '请调整过滤关键字'}
-                  />
-                ) : (
-                  visibleDiffFiles.value.map(file => (
-                    <View key={file.path} class="col rounded-6 border-1 border-line bg-termBg">
-                      <View class="row items-center justify-between px-10 h-28 bg-panel">
-                        <View class="row items-center gap-6">
-                          <Badge
-                            tone={file.status === 'added' ? 'success' : file.status === 'deleted' ? 'danger' : 'accent'}
-                            mono
-                            label={file.status.toUpperCase()}
-                          />
-                          <Text class="text-12 mono bold text-text">{file.path}</Text>
-                        </View>
-                        <View class="row items-center gap-6">
-                          <Text class="text-11 mono text-success">{`+${file.adds}`}</Text>
-                          <Text class="text-11 mono text-danger">{`-${file.dels}`}</Text>
-                          <UiButton
-                            variant="ghost"
-                            size="xs"
-                            icon="externalLink"
-                            label="打开文件"
-                            onClick={() => {
-                              const line = file.hunks[0]?.startNewLine ?? 1;
-                              void p.store.openInConfiguredEditor(joinPath(m.target, file.path), line, 1);
-                            }}
-                          />
-                        </View>
-                      </View>
-                      {file.hunks.map((hk, hi) => {
-                        const chunks = filterQuery.value.trim()
-                          ? hk.lines.map((line, index) => ({ kind: 'line' as const, index, line }))
-                          : segmentDiffHunkLines(hk.lines, `${file.path}:${hi}`, 3);
-                        return (
-                          <View key={hi} class="col">
-                            <View class="px-10 py-3 bg-control">
-                              <Text class="text-11 mono text-accent">{hk.header}</Text>
-                            </View>
-                            {chunks.map(chunk => {
-                              if (chunk.kind === 'line') {
-                                return renderDiffRow(m.target, file.path, chunk.line, chunk.index);
-                              }
-                              const isOpen = Boolean(expandedFolds.value[chunk.id]);
-                              if (!isOpen) {
-                                return (
-                                  <View
-                                    key={chunk.id}
-                                    role="button"
-                                    ariaLabel={`展开 ${chunk.count} 行未改动上下文`}
-                                    hoverClass="bg-select"
-                                    class="row items-center gap-8 px-10 py-3 bg-panel border-1 border-line"
-                                    onClick={(e: { stopPropagation: () => void }) => {
-                                      e.stopPropagation();
-                                      toggleFold(chunk.id);
-                                    }}
-                                  >
-                                    <UiIcon name="chevronDown" size={11} class="text-accent" />
-                                    <Text class="text-11 mono text-muted">
-                                      {`展开 ${chunk.count} 行未改动上下文 (L${chunk.startNewNo}–L${chunk.endNewNo})`}
-                                    </Text>
-                                  </View>
-                                );
-                              }
-                              return (
-                                <View key={chunk.id} class="col">
-                                  <View
-                                    role="button"
-                                    ariaLabel={`收起 ${chunk.count} 行未改动上下文`}
-                                    hoverClass="bg-select"
-                                    class="row items-center gap-8 px-10 py-2 bg-panel border-1 border-line"
-                                    onClick={(e: { stopPropagation: () => void }) => {
-                                      e.stopPropagation();
-                                      toggleFold(chunk.id);
-                                    }}
-                                  >
-                                    <UiIcon name="chevronUp" size={11} class="text-muted" />
-                                    <Text class="text-11 mono text-muted">
-                                      {`收起 ${chunk.count} 行未改动上下文`}
-                                    </Text>
-                                  </View>
-                                  {chunk.lines.map((ln, fi) => renderDiffRow(m.target, file.path, ln, `${chunk.id}:${fi}`))}
-                                </View>
-                              );
-                            })}
-                          </View>
-                        );
-                      })}
-                    </View>
-                  ))
-                )}
-              </ScrollView>
+              <DiffView
+                document={diffDoc.value}
+                mode={p.store.state.prefs.diffViewMode}
+                showModeSwitch={false}
+                searchQuery={filterQuery.value}
+                openFileLabel="打开文件"
+                emptyTitle={m.diffScope === 'worktree' ? '当前工作区干净，无未提交变更' : '未找到匹配的变更块'}
+                emptyDescription={m.diffScope === 'worktree' ? '可点击右上角「HEAD 提交」查看最近一次提交的完整代码补丁' : '请调整过滤关键字'}
+                class="bg-termBg"
+                onUpdate:mode={next => p.store.setDiffViewMode(next)}
+                onLine-click={({ file, lineNumber }) => {
+                  void p.store.openInConfiguredEditor(joinPath(m.target, file.path), lineNumber, 1);
+                }}
+                onOpen-file={file => {
+                  const line = file.hunks[0]?.startNewLine ?? 1;
+                  void p.store.openInConfiguredEditor(joinPath(m.target, file.path), line, 1);
+                }}
+              />
             ) : (
               /* 带定位行高亮与着色富文本的源码查看器 */
               <ScrollView selectable class="col grow p-12 gap-6 bg-termBg">

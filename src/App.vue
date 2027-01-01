@@ -6,12 +6,14 @@ import {
 } from '@kuaw/native';
 import {
   Popover, ScrollView, Split, Text, Tooltip,
-  useAnimate, useTray, useViewport, useWindowPersist, View, type NodeHandle,
+  useAnimate, useTray, useViewport, useWindowPersist, View,
+  type DragEvent, type NodeHandle,
 } from '@kuaw/vue';
 import {
-  Alert, AlertDialog, Badge, CommandPalette, ContextMenu, Empty, SegmentedControl, Sortable, Spinner, Tag, ToastHost,
+  Alert, AlertDialog, Badge, CommandPalette, ContextMenu, Empty, resolveDockDropZone,
+  SegmentedControl, Sortable, Spinner, Tag, ToastHost,
   UiButton, UiIcon, WindowTitlebar,
-  type CommandItem, type UiMenuItem, type UiTone,
+  type CommandItem, type DockZone, type UiMenuItem, type UiTone,
 } from '@kuaw/ui';
 import { AwayWindow } from './AwayWindow.tsx';
 import DiagnosticsSheet from './DiagnosticsSheet.vue';
@@ -30,6 +32,71 @@ import { agentPriorityRank, collectSessionPaneIds, createNexStore, stateDotClass
 const vp = useViewport();
 const store = createNexStore();
 const tabDropOver = shallowRef(false);
+const tabDockZone = shallowRef<DockZone | null>(null);
+const tabDockWidth = shallowRef(0);
+const tabDockHeight = shallowRef(0);
+
+let mainAreaHandle: NodeHandle | null = null;
+let mainAreaRect: { x: number; y: number; width: number; height: number } | null = null;
+
+function refreshMainAreaRect(): void {
+  void mainAreaHandle?.measure().then(r => {
+    if (r && r.width > 0 && r.height > 0) mainAreaRect = r;
+  });
+}
+
+function resolveMainAreaRect(): { x: number; y: number; width: number; height: number } | null {
+  if (mainAreaRect && mainAreaRect.width > 0 && mainAreaRect.height > 0) return mainAreaRect;
+  if (vp.width <= 0 || vp.height <= 38) return null;
+  const sideW = store.state.prefs.sidebarOpen && !vp.compact ? 241 : 0;
+  const topH = 38 + (store.state.findOpen && store.state.findIn === '' ? 36 : 0);
+  const width = vp.width - sideW;
+  const height = vp.height - topH;
+  return width > 40 && height > 40 ? { x: sideW, y: topH, width, height } : null;
+}
+
+function bindMainArea(el: unknown): void {
+  if (el && typeof (el as NodeHandle).measure === 'function') {
+    mainAreaHandle = el as NodeHandle;
+    void nextTick(refreshMainAreaRect);
+  } else {
+    mainAreaHandle = null;
+  }
+}
+
+watch(
+  () => [vp.width, vp.height, store.state.prefs.sidebarOpen, store.state.findOpen, store.mainTab.value?.id],
+  () => { void nextTick(refreshMainAreaRect); },
+);
+
+function onTabItemDrag(win: NexWindow, e: DragEvent): void {
+  if (e.phase === 0) {
+    refreshMainAreaRect();
+    return;
+  }
+  if (e.phase === 3 || win.id === store.mainTab.value?.id) {
+    if (tabDockZone.value !== null) tabDockZone.value = null;
+    return;
+  }
+  refreshMainAreaRect();
+  const rect = resolveMainAreaRect();
+  if (!rect) return;
+  const zone = resolveDockDropZone(rect, e.x, e.y);
+  if (tabDockZone.value !== zone) {
+    tabDockZone.value = zone;
+    tabDockWidth.value = rect.width;
+    tabDockHeight.value = rect.height;
+  }
+}
+
+function onTabExternalDrop(win: NexWindow, e: DragEvent): boolean {
+  const rect = resolveMainAreaRect();
+  tabDockZone.value = null;
+  if (!rect || win.id === store.mainTab.value?.id) return false;
+  const zone = resolveDockDropZone(rect, e.x, e.y);
+  if (!zone) return false;
+  return store.dockWindowIntoMain(win.id, zone);
+}
 
 useWindowPersist({ appName: 'kex' });
 
@@ -134,6 +201,7 @@ onMounted(() => {
       items: [
         { id: 'menu.commandPalette', label: '全局命令面板…', shortcut: store.shortcutFor('view.commandPalette') },
         { id: 'menu.togglePaneStyle', label: '切换窗格形态 (Compact / Comfortable)' },
+        { id: 'menu.toggleDiffMode', label: '切换 Diff 视图 (Unified 单栏 / Split 双栏)' },
         { id: 'menu.toggleSidebar', label: '显示 / 隐藏左侧会话栏', shortcut: store.shortcutFor('view.sidebar') },
         { id: 'menu.toggleFullscreen', label: '切换全屏模式', shortcut: store.shortcutFor('view.fullscreen') },
       ],
@@ -171,6 +239,8 @@ onMounted(() => {
     else if (id === 'menu.commandPalette') store.state.commandOpen = true;
     else if (id === 'menu.togglePaneStyle') {
       store.setPaneStyle(store.state.prefs.paneStyle === 'compact' ? 'comfortable' : 'compact');
+    } else if (id === 'menu.toggleDiffMode') {
+      store.setDiffViewMode(store.state.prefs.diffViewMode === 'split' ? 'unified' : 'split');
     } else if (id === 'menu.toggleSidebar') {
       store.state.prefs.sidebarOpen = !store.state.prefs.sidebarOpen;
       store.savePrefs();
@@ -293,6 +363,16 @@ const commandItems = computed<CommandItem[]>(() => {
       shortcut: 'Ctrl+B D',
       keywords: ['preview', 'git', 'diff', 'patch', 'review', 'head'],
       onSelect: () => { void store.openDiffPreviewPane(); },
+    },
+    {
+      id: 'cmd.toggleDiffMode',
+      group: '会话与分屏',
+      label: `Toggle Diff Layout: 切换 Git Diff 对比布局 (当前 ${store.state.prefs.diffViewMode === 'split' ? 'Split 双栏' : 'Unified 单栏'})`,
+      icon: 'columns',
+      keywords: ['diff', 'split', 'unified', 'side', 'layout'],
+      onSelect: () => {
+        store.setDiffViewMode(store.state.prefs.diffViewMode === 'split' ? 'unified' : 'split');
+      },
     },
     {
       id: 'cmd.resizeMode',
@@ -626,9 +706,16 @@ watch(
   },
   { flush: 'post' },
 );
+
 const tabMenu = (win: NexWindow): UiMenuItem[] => [
   { id: 'rename', label: '重命名标签…', icon: 'fileCode', shortcut: 'Ctrl+B ,', onSelect: () => store.openRenameWindow(win.id) },
   { id: 'mute', label: win.muted ? '取消静音通知' : '静音此标签通知', icon: win.muted ? 'bell' : 'bellOff', shortcut: 'Ctrl+B Q', onSelect: () => store.toggleWindowMute(win.id) },
+  ...(win.id !== store.mainTab.value?.id
+    ? [
+        { id: 'dock-right', label: '并入当前主视图右侧分屏', icon: 'splitHorizontal' as const, onSelect: () => { store.dockWindowIntoMain(win.id, 'right'); } },
+        { id: 'dock-bottom', label: '并入当前主视图下方分屏', icon: 'splitVertical' as const, onSelect: () => { store.dockWindowIntoMain(win.id, 'bottom'); } },
+      ]
+    : []),
   { id: 'away', label: '搬到单独的窗口', icon: 'maximize', shortcut: 'Ctrl+B W', onSelect: () => store.moveAway(win.id) },
   { separator: true },
   { id: 'close', label: '关闭标签', icon: 'trash', danger: true, onSelect: () => { void store.requestCloseWindow(win.id, 'ui'); } },
@@ -669,78 +756,84 @@ function tabFirstPort(win: NexWindow): number {
             aria-label="切换左侧会话栏"
             class="row items-center justify-center w-28 h-28 rounded-6"
             hover-class="bg-control"
+            active-class="bg-select"
             @click="() => { store.state.prefs.sidebarOpen = !store.state.prefs.sidebarOpen; store.savePrefs(); }"
           >
             <UiIcon name="panelLeft" :size="14" class="text-muted" />
           </View>
         </Tooltip>
 
-        <!-- 当前会话下的窗口标签栏（Session -> Window Tabs；支持直接拖入外部目录新建窗口标签） -->
+        <!-- 当前会话下的窗口标签栏（Session -> Window Tabs；支持水平拖拽排序、向下拖入主工作区五向分屏停靠，以及外部目录拖入开页） -->
         <View
           :class="`row items-center gap-4 rounded-6 px-2 ${tabDropOver ? 'bg-select border-1 border-accent' : ''}`"
           @file-drag-over="tabDropOver = true"
           @file-drag-leave="tabDropOver = false"
           @file-drop="ev => { tabDropOver = false; void store.dropPathsToWindowBar(ev.paths); }"
         >
-            <View class="row items-center gap-4">
-              <Sortable
-                direction="row"
-                class="items-center gap-4"
-                :items="activeWindows"
-                :item-key="w => w.id"
-                :disabled="activeWindows.length < 2"
-                @move="(from, to) => store.moveWindow(store.activeSession.value?.id ?? '', from, to)"
-              >
-                <template #default="{ item: win }">
-                  <ContextMenu :items="tabMenu(win)">
+          <View class="row items-center gap-4">
+            <Sortable
+              direction="row"
+              class="items-center gap-4"
+              :items="activeWindows"
+              :item-key="w => w.id"
+              :disabled="activeWindows.length < 2"
+              :on-item-drag="onTabItemDrag"
+              :on-external-drop="onTabExternalDrop"
+              @move="(from, to) => store.moveWindow(store.activeSession.value?.id ?? '', from, to)"
+            >
+              <template #default="{ item: win }">
+                <ContextMenu :items="tabMenu(win)">
+                  <View
+                    :ref="el => bindTabRef(win.id, el)"
+                    role="button"
+                    :aria-label="`标签 ${win.name}`"
+                    :class="`row items-center gap-6 px-10 h-26 rounded-6 ${activeWindows.length > 1 && win.id === store.mainTab.value?.id ? 'bg-control' : ''}`"
+                    hover-class="bg-control"
+                    active-class="bg-select"
+                    @click="store.focusWindow(win.id)"
+                  >
+                    <Spinner v-if="tabState(win) === 'working'" :size="11" />
+                    <View v-else-if="stateDotClass(tabState(win))" :class="`w-7 h-7 rounded-4 ${stateDotClass(tabState(win))}`" />
+                    <UiIcon v-if="win.muted" name="bellOff" :size="11" class="text-muted" />
+                    <Text :class="`text-12 ${win.id === store.mainTab.value?.id ? 'text-text' : 'text-muted'} ellipsis max-w-160`">
+                      {{ win.name }}
+                    </Text>
+                    <Tag
+                      v-if="tabFirstPort(win) > 0"
+                      tone="success"
+                      size="sm"
+                      mono
+                      :label="`:${tabFirstPort(win)}`"
+                    />
                     <View
-                      :ref="el => bindTabRef(win.id, el)"
+                      v-if="activeWindows.length > 1 && win.id === store.mainTab.value?.id"
                       role="button"
-                      :aria-label="`标签 ${win.name}`"
-                      :class="`row items-center gap-6 px-10 h-26 rounded-6 ${activeWindows.length > 1 && win.id === store.mainTab.value?.id ? 'bg-control' : ''}`"
-                      hover-class="bg-control"
-                      @click="store.focusWindow(win.id)"
+                      :aria-label="`关闭标签 ${win.name}`"
+                      class="row items-center justify-center w-16 h-16 rounded-3"
+                      hover-class="bg-panel"
+                      active-class="bg-dangerBg"
+                      @click="(e) => { e.stopPropagation(); void store.requestCloseWindow(win.id, 'ui'); }"
                     >
-                      <Spinner v-if="tabState(win) === 'working'" :size="11" />
-                      <View v-else-if="stateDotClass(tabState(win))" :class="`w-7 h-7 rounded-4 ${stateDotClass(tabState(win))}`" />
-                      <UiIcon v-if="win.muted" name="bellOff" :size="11" class="text-muted" />
-                      <Text :class="`text-12 ${win.id === store.mainTab.value?.id ? 'text-text' : 'text-muted'} ellipsis max-w-160`">
-                        {{ win.name }}
-                      </Text>
-                      <Tag
-                        v-if="tabFirstPort(win) > 0"
-                        tone="success"
-                        size="sm"
-                        mono
-                        :label="`:${tabFirstPort(win)}`"
-                      />
-                      <View
-                        v-if="activeWindows.length > 1 && win.id === store.mainTab.value?.id"
-                        role="button"
-                        :aria-label="`关闭标签 ${win.name}`"
-                        class="row items-center justify-center w-16 h-16 rounded-3"
-                        hover-class="bg-panel"
-                        @click="(e) => { e.stopPropagation(); void store.requestCloseWindow(win.id, 'ui'); }"
-                      >
-                        <UiIcon name="close" :size="10" class="text-muted" />
-                      </View>
+                      <UiIcon name="close" :size="10" class="text-muted" />
                     </View>
-                  </ContextMenu>
-                </template>
-              </Sortable>
+                  </View>
+                </ContextMenu>
+              </template>
+            </Sortable>
 
-              <Tooltip :content="`在此会话新建窗口标签 (${store.shortcutFor('window.new')}，支持拖入文件夹)`">
-                <View
-                  role="button"
-                  aria-label="新建窗口标签"
-                  class="row items-center justify-center w-26 h-26 rounded-6"
-                  hover-class="bg-control"
-                  @click="() => { void store.createWindow(); }"
-                >
-                  <UiIcon name="plus" :size="13" class="text-muted" />
-                </View>
-              </Tooltip>
-            </View>
+            <Tooltip :content="`在此会话新建窗口标签 (${store.shortcutFor('window.new')}，支持拖入文件夹)`">
+              <View
+                role="button"
+                aria-label="新建窗口标签"
+                class="row items-center justify-center w-26 h-26 rounded-6"
+                hover-class="bg-control"
+                active-class="bg-select"
+                @click="() => { void store.createWindow(); }"
+              >
+                <UiIcon name="plus" :size="13" class="text-muted" />
+              </View>
+            </Tooltip>
+          </View>
         </View>
       </template>
 
@@ -751,6 +844,7 @@ function tabFirstPort(win: NexWindow): number {
             aria-label="活跃监听端口"
             class="row items-center gap-4 px-7 h-26 rounded-6 bg-control"
             hover-class="bg-select"
+            active-class="bg-panel"
             @click="store.state.diagnosticsOpen = true"
           >
             <UiIcon name="activity" :size="12" class="text-success" />
@@ -764,6 +858,7 @@ function tabFirstPort(win: NexWindow): number {
             aria-label="跳至待处理智能体窗格"
             class="row items-center gap-4 px-8 h-26 rounded-6 bg-select border-1 border-accent"
             hover-class="bg-control"
+            active-class="bg-panel"
             @click="() => store.jumpToUrgentPane()"
           >
             <UiIcon name="bot" :size="12" class="text-warning" />
@@ -779,6 +874,7 @@ function tabFirstPort(win: NexWindow): number {
               aria-label="智能体活动通知中心"
               class="row items-center gap-4 px-8 h-28 rounded-6"
               hover-class="bg-control"
+              active-class="bg-select"
               @click="toggle"
             >
               <UiIcon name="bell" :size="13" :class="totalBadges > 0 ? 'text-warning' : 'text-muted'" />
@@ -818,6 +914,7 @@ function tabFirstPort(win: NexWindow): number {
                 :aria-label="act.message"
                 :class="`col gap-3 p-8 rounded-6 border-1 ${act.read ? 'bg-surface border-line' : 'bg-select border-accent'}`"
                 hover-class="border-accent"
+                active-class="bg-control"
                 @click="() => { store.revealPane(act.paneId); close(); }"
               >
                 <View class="row items-center justify-between gap-6">
@@ -843,6 +940,7 @@ function tabFirstPort(win: NexWindow): number {
             aria-label="打开运行时与监听端口诊断"
             class="row items-center justify-center w-28 h-28 rounded-6"
             hover-class="bg-control"
+            active-class="bg-select"
             @click="store.state.diagnosticsOpen = true"
           >
             <UiIcon name="cpu" :size="14" class="text-muted" />
@@ -855,6 +953,7 @@ function tabFirstPort(win: NexWindow): number {
             aria-label="打开偏好设置"
             class="row items-center justify-center w-28 h-28 rounded-6"
             hover-class="bg-control"
+            active-class="bg-select"
             @click="store.state.settingsOpen = true"
           >
             <UiIcon name="settings" :size="14" class="text-muted" />
@@ -891,10 +990,23 @@ function tabFirstPort(win: NexWindow): number {
           <Sidebar :store="store" />
         </template>
         <template #second>
-          <MainArea :store="store" />
+          <MainArea
+            :store="store"
+            :external-drop-zone="tabDockZone"
+            :external-drop-width="tabDockWidth"
+            :external-drop-height="tabDockHeight"
+            :on-bind-area="bindMainArea"
+          />
         </template>
       </Split>
-      <MainArea v-else :store="store" />
+      <MainArea
+        v-else
+        :store="store"
+        :external-drop-zone="tabDockZone"
+        :external-drop-width="tabDockWidth"
+        :external-drop-height="tabDockHeight"
+        :on-bind-area="bindMainArea"
+      />
     </View>
 
     <KeyHud :store="store" me="" />

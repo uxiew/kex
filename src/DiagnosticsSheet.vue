@@ -5,6 +5,7 @@ import { ScrollView, Text, View } from '@kuaw/vue';
 import {
   Badge, CodeBlock, Descriptions, DescriptionsItem, Empty, Sheet, StatCard, Tag, UiButton,
 } from '@kuaw/ui';
+import { KuavKbd, KuavTelemetryStrip } from './kuav/index.ts';
 import { collectPaneIds } from './layout.ts';
 import type { NexStore } from './store.ts';
 import { VERSION } from './update.ts';
@@ -95,6 +96,17 @@ const cliSnippet = computed(() => [
     @update:open="v => emit('update:open', v)"
   >
     <ScrollView class="col grow gap-12 pr-6">
+      <KuavTelemetryStrip
+        :server-port="props.store.state.serverPort"
+        :session-count="props.store.state.sessions.length"
+        :window-count="totalTabs"
+        :pane-count="paneList.length"
+        :port-count="portEntries.length"
+        :cursor-glide-ms="props.store.effectiveCursorGlideMs.value"
+        :theme-name="props.store.currentThemeObj.value.name"
+        @rescan="() => { void props.store.rescanAllPorts(); }"
+      />
+
       <View class="row items-stretch gap-8">
         <StatCard
           label="会话 / 标签 / 终端"
@@ -121,7 +133,10 @@ const cliSnippet = computed(() => [
 
       <Descriptions title="原生宿主与控制面遥测" :columns="1" bordered>
         <DescriptionsItem label="Kex 版本">
-          <Tag tone="accent" size="sm" mono :label="`v${VERSION}`" />
+          <View class="row items-center gap-6">
+            <Tag tone="accent" size="sm" mono :label="`v${VERSION}`" />
+            <KuavKbd shortcut="Ctrl+B I" />
+          </View>
         </DescriptionsItem>
         <DescriptionsItem label="PTY 原生后端">
           <Text class="text-12 mono text-text">{{ props.store.state.ptyBackend || 'posix-pty' }}</Text>
@@ -142,6 +157,11 @@ const cliSnippet = computed(() => [
         <DescriptionsItem label="终端光标与丝滑动效">
           <Text class="text-12 mono text-text">
             {{ `${props.store.state.prefs.cursorShape} · ${props.store.effectiveCursorGlideMs.value > 0 ? `${props.store.effectiveCursorGlideMs.value}ms 弹簧跟随` : '瞬移'} · ${props.store.state.prefs.smoothScroll ? '亚行平滑回滚' : '整行回滚'}` }}
+          </Text>
+        </DescriptionsItem>
+        <DescriptionsItem label="Diff 对比模式">
+          <Text class="text-12 mono text-text">
+            {{ props.store.state.prefs.diffViewMode === 'split' ? 'Split（双栏并排 + 词级 LCS）' : 'Unified（单栏紧凑 + 词级 LCS）' }}
           </Text>
         </DescriptionsItem>
         <DescriptionsItem label="长命令提醒阈值">

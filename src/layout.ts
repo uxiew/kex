@@ -103,6 +103,43 @@ export function splitLeaf(
   return splitLeafSide(node, targetPaneId, newPaneId, direction === 'horizontal' ? 'right' : 'below');
 }
 
+/** 将整棵分屏子树嫁接到目标布局树的四向边缘（拖拽整个窗口标签并入当前主工作区时保持全部 PTY 实例不断连） */
+export function graftSubtree(
+  targetRoot: LayoutNode,
+  subtree: LayoutNode,
+  side: SplitSide,
+): LayoutNode {
+  const direction: SplitDirection = (side === 'left' || side === 'right') ? 'horizontal' : 'vertical';
+  const putFirst = side === 'left' || side === 'above';
+  return {
+    kind: 'split',
+    id: `sp-${nextSplitSeq++}`,
+    direction,
+    ratio: 0.5,
+    first: putFirst ? subtree : targetRoot,
+    second: putFirst ? targetRoot : subtree,
+  };
+}
+
+/** 在同一分屏树内将某个叶子窗格重新停靠至目标窗格的五向热区（center 为原地互换位置，四向为摘除后重新切分） */
+export function dockLeafToTarget(
+  root: LayoutNode,
+  draggedPaneId: number,
+  targetPaneId: number,
+  zone: 'left' | 'right' | 'top' | 'bottom' | 'center',
+): LayoutNode {
+  if (draggedPaneId === targetPaneId || !hasPaneId(root, draggedPaneId) || !hasPaneId(root, targetPaneId)) {
+    return root;
+  }
+  if (zone === 'center') {
+    return swapLeaves(root, draggedPaneId, targetPaneId);
+  }
+  const stripped = removeLeaf(root, draggedPaneId);
+  if (!stripped) return root;
+  const side: SplitSide = zone === 'left' ? 'left' : zone === 'right' ? 'right' : zone === 'top' ? 'above' : 'below';
+  return splitLeafSide(stripped, targetPaneId, draggedPaneId, side);
+}
+
 export function swapLeaves(node: LayoutNode, paneA: number, paneB: number): LayoutNode {
   if (paneA === paneB || !hasPaneId(node, paneA) || !hasPaneId(node, paneB)) return node;
   const mapLeaf = (cur: LayoutNode): LayoutNode => {

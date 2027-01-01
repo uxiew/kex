@@ -1,6 +1,6 @@
 {
   "name": "kex",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.8.1",
@@ -31,6 +31,8 @@
     "release:macos": "node scripts/kuaw.mjs release . --target macos --arch universal",
     "release:windows": "node scripts/kuaw.mjs release . --target windows",
     "release:linux": "node scripts/kuaw.mjs release . --target linux",
+    "kuav:check": "node scripts/kuav.mjs check",
+    "kuav:sync": "node scripts/kuav.mjs sync",
     "typecheck": "node scripts/typecheck.mjs",
     "test": "node scripts/typecheck.mjs && node tests/npm.mjs && node tests/e2e.mjs && node tests/resume.mjs && node tests/windows.mjs && node tests/update.mjs"
   },

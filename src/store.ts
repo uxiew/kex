@@ -11,10 +11,10 @@ import {
   type AgentBlockKind, type AgentState, type AppIconVariantId, type MotionProfile,
   type PtyCursorShape, type PtyPaneMeta, type PtyServerInfo, type SystemSoundCue, type WindowTitlebarStyle,
 } from '@kuaw/native';
-import { moveItem, useToast } from '@kuaw/ui';
+import { moveItem, useToast, type DiffViewMode, type DockZone } from '@kuaw/ui';
 import { chord, resolveShortcutChord } from './keymap.ts';
 import {
-  adjustNearestSplitRatio, collectPaneIds, equalizeSplits, findAdjacentPane, hasPaneId,
+  adjustNearestSplitRatio, collectPaneIds, dockLeafToTarget, equalizeSplits, findAdjacentPane, graftSubtree, hasPaneId,
   hydrateLayoutBlueprint, makeLeaf, removeLeaf, serializeLayoutBlueprint, splitLeafSide,
   swapLeaves, updateSplitRatio,
   type LayoutBlueprint, type LayoutNode, type NavDirection, type PreviewLeafSeed, type SplitDirection, type SplitSide,
@@ -115,6 +115,7 @@ export interface NexPersistedPrefs {
   motionProfile: MotionProfile;
   titlebarStyle: WindowTitlebarStyle;
   paneStyle: PaneStyle;
+  diffViewMode: DiffViewMode;
   cursorShape: PtyCursorShape;
   cursorBlink: boolean;
   cursorGlide: boolean;
@@ -178,6 +179,7 @@ const DEFAULT_PREFS: NexPersistedPrefs = {
   motionProfile: 'snappy',
   titlebarStyle: os.platform() === 'macos' ? 'hiddenInset' : 'default',
   paneStyle: 'compact',
+  diffViewMode: 'unified',
   cursorShape: 'auto',
   cursorBlink: true,
   cursorGlide: true,
@@ -249,6 +251,7 @@ export function createNexStore() {
     ...DEFAULT_PREFS,
     ...saved,
     paneStyle: saved.paneStyle === 'comfortable' ? 'comfortable' : 'compact',
+    diffViewMode: saved.diffViewMode === 'split' ? 'split' : 'unified',
     cursorShape: (saved.cursorShape === 'block' || saved.cursorShape === 'bar' || saved.cursorShape === 'underline') ? saved.cursorShape : 'auto',
     cursorBlink: typeof saved.cursorBlink === 'boolean' ? saved.cursorBlink : true,
     cursorGlide: typeof saved.cursorGlide === 'boolean' ? saved.cursorGlide : true,
@@ -1494,6 +1497,43 @@ export function createNexStore() {
     scheduleSaveTopology();
   }
 
+  /** 将后台窗口标签拖拽投递至当前主工作区五向停靠热区（四向无损合并为分屏，center 直接聚焦切换） */
+  function dockWindowIntoMain(sourceWindowId: string, zone: DockZone): boolean {
+    const sess = activeSession.value;
+    const curMain = mainTab.value;
+    const srcWin = sess?.windows.find(w => w.id === sourceWindowId && !w.away);
+    if (!sess || !curMain || !srcWin || srcWin.id === curMain.id) return false;
+    if (zone === 'center') {
+      focusWindow(srcWin.id, sess.id);
+      return true;
+    }
+    const side: SplitSide = zone === 'left' ? 'left' : zone === 'right' ? 'right' : zone === 'top' ? 'above' : 'below';
+    const movedPanes = collectPaneIds(srcWin.root);
+    curMain.zoomedPaneId = null;
+    curMain.root = graftSubtree(curMain.root, srcWin.root, side);
+    curMain.activePaneId = srcWin.activePaneId;
+    sess.windows = sess.windows.filter(w => w.id !== srcWin.id);
+    sess.activeWindowId = curMain.id;
+    for (const pid of movedPanes) {
+      if (pid > 0) void pty.setMeta(pid, { sessionId: sess.id, windowId: curMain.id }).catch(() => {});
+    }
+    void refreshPanes();
+    saveTopologyNow();
+    toast.info(`已将标签「${srcWin.name}」停靠为分屏`);
+    return true;
+  }
+
+  /** 在当前窗口分屏树内将某个窗格拖拽停靠到目标窗格的五向热区（center 为互换位置，四向为重排切分） */
+  function dockPaneInWindow(win: NexWindow, draggedPaneId: number, targetPaneId: number, zone: DockZone): boolean {
+    const next = dockLeafToTarget(win.root, draggedPaneId, targetPaneId, zone);
+    if (next === win.root) return false;
+    win.zoomedPaneId = null;
+    win.root = next;
+    win.activePaneId = draggedPaneId;
+    saveTopologyNow();
+    return true;
+  }
+
   function jumpToPrompt(dir: -1 | 1): void {
     if (activePaneId.value > 0) void pty.scroll(activePaneId.value, 'prompt', dir);
   }
@@ -1936,6 +1976,13 @@ export function createNexStore() {
     savePrefs();
   }
 
+  function setDiffViewMode(mode: DiffViewMode): void {
+    const next: DiffViewMode = mode === 'split' ? 'split' : 'unified';
+    if (state.prefs.diffViewMode === next) return;
+    state.prefs.diffViewMode = next;
+    savePrefs();
+  }
+
   function setCursorShape(shape: PtyCursorShape): void {
     state.prefs.cursorShape = (shape === 'block' || shape === 'bar' || shape === 'underline') ? shape : 'auto';
     savePrefs();
@@ -2258,6 +2305,7 @@ export function createNexStore() {
     setCustomShortcut,
     resetCustomShortcuts,
     setPaneStyle,
+    setDiffViewMode,
     setCursorShape,
     setCursorBlink,
     setCursorGlide,
@@ -2322,6 +2370,8 @@ export function createNexStore() {
     nudgeActiveSplit,
     equalizeActiveSplits,
     onSplitResize,
+    dockWindowIntoMain,
+    dockPaneInWindow,
     jumpToPrompt,
     handleTerminalPaste,
     confirmPasteReview,

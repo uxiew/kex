@@ -1,6 +1,23 @@
-// 原生零 WebView 混排预览解析引擎（支持 Markdown 文档排版、Unified Git Diff 变更对比、轻量源码着色与图像检测）：
-// 全部基于单遍线性扫描与 @kuaw/runtime SpanRange 构建，零外部依赖、零正则回溯风险。
+// 原生零 WebView 混排预览解析引擎（支持 Markdown 文档排版、Unified/Split Git Diff 变更对比、轻量源码着色与图像检测）：
+// - Git Diff 解析、词元级 LCS 行内差异着色与单/双栏上下文折叠统一复用 @kuaw/ui/diff；
+// - Markdown 与轻量源码语法着色全部基于单遍线性扫描与 @kuaw/runtime SpanRange 构建，零外部依赖、零正则回溯风险。
 import { extname, highlightCode, highlightMatches, type SpanRange } from '@kuaw/vue';
+
+export {
+  buildSplitDiffRows,
+  parseUnifiedDiff,
+  segmentDiffHunkLines,
+  segmentSplitDiffRows,
+  type DiffFileCard,
+  type DiffHunk,
+  type DiffLine,
+  type DiffLineClickPayload,
+  type DiffRenderChunk,
+  type DiffSplitChunk,
+  type DiffSplitRow,
+  type DiffViewMode,
+  type ParsedDiffDocument,
+} from '@kuaw/ui';
 
 export type ArtifactKind = 'markdown' | 'diff' | 'code' | 'image';
 
@@ -30,49 +47,6 @@ export type MarkdownBlock =
   | { readonly kind: 'list'; readonly items: readonly MarkdownListItem[] }
   | { readonly kind: 'table'; readonly headers: readonly RichInline[]; readonly rows: readonly (readonly RichInline[])[] }
   | { readonly kind: 'image'; readonly alt: string; readonly src: string };
-
-export interface DiffLine {
-  readonly kind: 'add' | 'del' | 'ctx';
-  readonly oldNo: number | null;
-  readonly newNo: number | null;
-  readonly text: string;
-  readonly spans?: readonly SpanRange[];
-}
-
-export type DiffRenderChunk =
-  | { readonly kind: 'line'; readonly index: number; readonly line: DiffLine }
-  | {
-      readonly kind: 'fold';
-      readonly id: string;
-      readonly count: number;
-      readonly startOldNo: number;
-      readonly endOldNo: number;
-      readonly startNewNo: number;
-      readonly endNewNo: number;
-      readonly lines: readonly DiffLine[];
-    };
-
-export interface DiffHunk {
-  readonly header: string;
-  readonly startNewLine: number;
-  readonly lines: readonly DiffLine[];
-}
-
-export interface DiffFileCard {
-  readonly path: string;
-  readonly oldPath: string;
-  readonly status: 'modified' | 'added' | 'deleted' | 'renamed';
-  readonly adds: number;
-  readonly dels: number;
-  readonly hunks: readonly DiffHunk[];
-}
-
-export interface ParsedDiffDocument {
-  readonly preamble: string;
-  readonly files: readonly DiffFileCard[];
-  readonly totalAdds: number;
-  readonly totalDels: number;
-}
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.ico', '.svg']);
 const MD_EXTS = new Set(['.md', '.markdown', '.mdx']);
@@ -113,7 +87,6 @@ export function highlightSourceBlock(code: string, langHint = ''): SpanRange[] {
 
   while (i < n && out.length < 16384) {
     const c = code.charCodeAt(i);
-    // 单行注释 // 或 #（在脚本/配置语言中，或 C 预处理器宏）
     if (c === 47 && i + 1 < n && code.charCodeAt(i + 1) === 47) {
       let j = code.indexOf('\n', i + 2);
       if (j < 0) j = n;
@@ -128,7 +101,7 @@ export function highlightSourceBlock(code: string, langHint = ''): SpanRange[] {
       i = j;
       continue;
     }
-    if (c === 35) { // '#'
+    if (c === 35) {
       let j = code.indexOf('\n', i + 1);
       if (j < 0) j = n;
       if (hashComment) {
@@ -136,14 +109,12 @@ export function highlightSourceBlock(code: string, langHint = ''): SpanRange[] {
         i = j;
         continue;
       }
-      // C 预处理器 #include / #ifdef
       let k = i + 1;
       while (k < j && isIdentChar(code.charCodeAt(k))) k++;
       if (k > i + 1) out.push({ start: i, end: k, color: '#c084fc', bold: true });
       i = k;
       continue;
     }
-    // 字符串字面量
     if (c === 34 || c === 39 || c === 96) {
       let j = i + 1;
       while (j < n) {
@@ -159,7 +130,6 @@ export function highlightSourceBlock(code: string, langHint = ''): SpanRange[] {
       i = j;
       continue;
     }
-    // 数字
     if (isDigit(c)) {
       let j = i + 1;
       while (j < n) {
@@ -171,7 +141,6 @@ export function highlightSourceBlock(code: string, langHint = ''): SpanRange[] {
       i = j;
       continue;
     }
-    // 标识符与关键字
     if (isIdentStart(c)) {
       let j = i + 1;
       while (j < n && isIdentChar(code.charCodeAt(j))) j++;
@@ -198,7 +167,6 @@ export function parseInlineMarkdown(raw: string, searchQuery = ''): RichInline {
   const n = raw.length;
 
   while (i < n) {
-    // 内联代码 `...`
     if (raw[i] === '`') {
       const end = raw.indexOf('`', i + 1);
       if (end > i + 1) {
@@ -210,7 +178,6 @@ export function parseInlineMarkdown(raw: string, searchQuery = ''): RichInline {
         continue;
       }
     }
-    // 粗体 **...**
     if (raw[i] === '*' && raw[i + 1] === '*') {
       const end = raw.indexOf('**', i + 2);
       if (end > i + 2) {
@@ -221,7 +188,6 @@ export function parseInlineMarkdown(raw: string, searchQuery = ''): RichInline {
         continue;
       }
     }
-    // 链接 [label](target)
     if (raw[i] === '[') {
       const rb = raw.indexOf(']', i + 1);
       if (rb > i + 1 && raw[rb + 1] === '(') {
@@ -266,7 +232,6 @@ export function parseMarkdownDocument(source: string, searchQuery = ''): Markdow
   const blocks: MarkdownBlock[] = [];
   let i = 0;
 
-  // YAML Frontmatter (例如 SKILL.md)
   if (lines[0]?.trim() === '---') {
     let end = -1;
     for (let k = 1; k < Math.min(lines.length, 40); k++) {
@@ -297,7 +262,6 @@ export function parseMarkdownDocument(source: string, searchQuery = ''): Markdow
       continue;
     }
 
-    // Fenced code block ```lang
     if (trimmed.startsWith('```')) {
       const fence = trimmed.startsWith('````') ? '````' : '```';
       const lang = trimmed.slice(fence.length).trim();
@@ -315,7 +279,6 @@ export function parseMarkdownDocument(source: string, searchQuery = ''): Markdow
       continue;
     }
 
-    // Heading # .. ####
     const hMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
     if (hMatch) {
       const level = Math.min(4, hMatch[1]!.length) as 1 | 2 | 3 | 4;
@@ -326,7 +289,6 @@ export function parseMarkdownDocument(source: string, searchQuery = ''): Markdow
       continue;
     }
 
-    // Standalone image ![alt](src)
     const imgMatch = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(trimmed);
     if (imgMatch && imgMatch[2]) {
       blocks.push({ kind: 'image', alt: imgMatch[1] ?? '', src: imgMatch[2].trim() });
@@ -334,7 +296,6 @@ export function parseMarkdownDocument(source: string, searchQuery = ''): Markdow
       continue;
     }
 
-    // Markdown table
     if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1] ?? '')) {
       const headers = splitTableCells(trimmed, searchQuery);
       i += 2;
@@ -349,7 +310,6 @@ export function parseMarkdownDocument(source: string, searchQuery = ''): Markdow
       continue;
     }
 
-    // Blockquote >
     if (trimmed.startsWith('>')) {
       const qLines: string[] = [];
       while (i < lines.length && (lines[i] ?? '').trim().startsWith('>')) {
@@ -360,7 +320,6 @@ export function parseMarkdownDocument(source: string, searchQuery = ''): Markdow
       continue;
     }
 
-    // List items (- / * / 1.)
     if (/^([-*+]|\d+\.)\s+/.test(trimmed)) {
       const items: MarkdownListItem[] = [];
       while (i < lines.length) {
@@ -387,7 +346,6 @@ export function parseMarkdownDocument(source: string, searchQuery = ''): Markdow
       continue;
     }
 
-    // Paragraph
     const pLines: string[] = [];
     while (i < lines.length) {
       const l = (lines[i] ?? '').trim();
@@ -404,282 +362,4 @@ export function parseMarkdownDocument(source: string, searchQuery = ''): Markdow
   }
 
   return blocks;
-}
-
-interface WordToken {
-  readonly start: number;
-  readonly end: number;
-  readonly tok: string;
-}
-
-function tokenizeDiffWords(text: string): WordToken[] {
-  const out: WordToken[] = [];
-  const n = text.length;
-  let i = 0;
-  while (i < n) {
-    const c = text.charCodeAt(i);
-    if (isIdentChar(c)) {
-      let j = i + 1;
-      while (j < n && isIdentChar(text.charCodeAt(j))) j++;
-      out.push({ start: i, end: j, tok: text.slice(i, j) });
-      i = j;
-      continue;
-    }
-    if (c === 32 || c === 9) {
-      let j = i + 1;
-      while (j < n && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9)) j++;
-      out.push({ start: i, end: j, tok: text.slice(i, j) });
-      i = j;
-      continue;
-    }
-    const step = c >= 0xd800 && c <= 0xdbff && i + 1 < n ? 2 : 1;
-    out.push({ start: i, end: i + step, tok: text.slice(i, i + step) });
-    i += step;
-  }
-  return out;
-}
-
-function buildChangedTokenSpans(
-  tokens: readonly WordToken[],
-  keptMask: Uint8Array,
-  bgColor: string,
-): { spans: SpanRange[]; changedChars: number } {
-  const spans: SpanRange[] = [];
-  let changedChars = 0;
-  let runStart = -1;
-  let runEnd = -1;
-  for (let i = 0; i < tokens.length; i++) {
-    if (keptMask[i]) {
-      if (runStart >= 0) {
-        spans.push({ start: runStart, end: runEnd, backgroundColor: bgColor, bold: true });
-        runStart = -1;
-      }
-      continue;
-    }
-    const t = tokens[i]!;
-    changedChars += t.end - t.start;
-    if (runStart < 0) runStart = t.start;
-    runEnd = t.end;
-  }
-  if (runStart >= 0) {
-    spans.push({ start: runStart, end: runEnd, backgroundColor: bgColor, bold: true });
-  }
-  return { spans, changedChars };
-}
-
-function computeWordDiffPair(
-  delText: string,
-  addText: string,
-): { delSpans: SpanRange[]; addSpans: SpanRange[] } | null {
-  if (!delText || !addText || delText === addText || delText.length > 600 || addText.length > 600) return null;
-  const dToks = tokenizeDiffWords(delText);
-  const aToks = tokenizeDiffWords(addText);
-  let pre = 0;
-  const minLen = Math.min(dToks.length, aToks.length);
-  while (pre < minLen && dToks[pre]!.tok === aToks[pre]!.tok) pre++;
-  let suf = 0;
-  while (
-    suf < dToks.length - pre &&
-    suf < aToks.length - pre &&
-    dToks[dToks.length - 1 - suf]!.tok === aToks[aToks.length - 1 - suf]!.tok
-  ) {
-    suf++;
-  }
-  const dKept = new Uint8Array(dToks.length);
-  const aKept = new Uint8Array(aToks.length);
-  for (let i = 0; i < pre; i++) { dKept[i] = 1; aKept[i] = 1; }
-  for (let i = 0; i < suf; i++) {
-    dKept[dToks.length - 1 - i] = 1;
-    aKept[aToks.length - 1 - i] = 1;
-  }
-  const dMidLen = dToks.length - pre - suf;
-  const aMidLen = aToks.length - pre - suf;
-  if (dMidLen > 0 && aMidLen > 0 && dMidLen <= 80 && aMidLen <= 80) {
-    const cols = aMidLen + 1;
-    const dp = new Uint16Array((dMidLen + 1) * cols);
-    for (let i = dMidLen - 1; i >= 0; i--) {
-      const dTok = dToks[pre + i]!.tok;
-      for (let j = aMidLen - 1; j >= 0; j--) {
-        dp[i * cols + j] = dTok === aToks[pre + j]!.tok
-          ? (dp[(i + 1) * cols + (j + 1)]! + 1)
-          : Math.max(dp[(i + 1) * cols + j]!, dp[i * cols + (j + 1)]!);
-      }
-    }
-    let i = 0;
-    let j = 0;
-    while (i < dMidLen && j < aMidLen) {
-      if (dToks[pre + i]!.tok === aToks[pre + j]!.tok) {
-        dKept[pre + i] = 1;
-        aKept[pre + j] = 1;
-        i++;
-        j++;
-      } else if (dp[(i + 1) * cols + j]! >= dp[i * cols + (j + 1)]!) {
-        i++;
-      } else {
-        j++;
-      }
-    }
-  }
-  const delRes = buildChangedTokenSpans(dToks, dKept, '#ef44444d');
-  const addRes = buildChangedTokenSpans(aToks, aKept, '#22c55e4d');
-  const sharedDel = delText.length - delRes.changedChars;
-  const sharedAdd = addText.length - addRes.changedChars;
-  const minLine = Math.min(delText.length, addText.length);
-  if (Math.min(sharedDel, sharedAdd) < minLine * 0.22 && pre + suf < 2) return null;
-  return { delSpans: delRes.spans, addSpans: addRes.spans };
-}
-
-function annotateHunkWordDiffs(lines: DiffLine[]): void {
-  let i = 0;
-  while (i < lines.length) {
-    if (lines[i]!.kind !== 'del') { i++; continue; }
-    const delStart = i;
-    while (i < lines.length && lines[i]!.kind === 'del') i++;
-    const delEnd = i;
-    const addStart = i;
-    while (i < lines.length && lines[i]!.kind === 'add') i++;
-    const addEnd = i;
-    const pairs = Math.min(delEnd - delStart, addEnd - addStart);
-    for (let p = 0; p < pairs; p++) {
-      const dIdx = delStart + p;
-      const aIdx = addStart + p;
-      const dLine = lines[dIdx]!;
-      const aLine = lines[aIdx]!;
-      const pair = computeWordDiffPair(dLine.text, aLine.text);
-      if (!pair) continue;
-      if (pair.delSpans.length > 0) lines[dIdx] = { ...dLine, spans: pair.delSpans };
-      if (pair.addSpans.length > 0) lines[aIdx] = { ...aLine, spans: pair.addSpans };
-    }
-  }
-}
-
-/** 将 Diff Hunk 内超过阈值的连续未改动上下文折叠为可一键展开的片段（对标 nsh <DiffView>） */
-export function segmentDiffHunkLines(
-  lines: readonly DiffLine[],
-  hunkKey: string,
-  contextRadius = 3,
-): DiffRenderChunk[] {
-  const out: DiffRenderChunk[] = [];
-  const minFoldRun = contextRadius * 2 + 2;
-  let i = 0;
-  while (i < lines.length) {
-    if (lines[i]!.kind !== 'ctx') {
-      out.push({ kind: 'line', index: i, line: lines[i]! });
-      i++;
-      continue;
-    }
-    const runStart = i;
-    while (i < lines.length && lines[i]!.kind === 'ctx') i++;
-    const runEnd = i;
-    const runLen = runEnd - runStart;
-    if (runLen >= minFoldRun) {
-      for (let k = runStart; k < runStart + contextRadius; k++) {
-        out.push({ kind: 'line', index: k, line: lines[k]! });
-      }
-      const foldStart = runStart + contextRadius;
-      const foldEnd = runEnd - contextRadius;
-      const folded = lines.slice(foldStart, foldEnd);
-      const first = folded[0]!;
-      const last = folded[folded.length - 1]!;
-      out.push({
-        kind: 'fold',
-        id: `${hunkKey}:${foldStart}`,
-        count: folded.length,
-        startOldNo: first.oldNo ?? 0,
-        endOldNo: last.oldNo ?? 0,
-        startNewNo: first.newNo ?? 0,
-        endNewNo: last.newNo ?? 0,
-        lines: folded,
-      });
-      for (let k = foldEnd; k < runEnd; k++) {
-        out.push({ kind: 'line', index: k, line: lines[k]! });
-      }
-    } else {
-      for (let k = runStart; k < runEnd; k++) {
-        out.push({ kind: 'line', index: k, line: lines[k]! });
-      }
-    }
-  }
-  return out;
-}
-
-/** 解析 Unified Git Diff 或 git show 输出，生成带行内词级差异高亮与行号定位的文件变更卡片 */
-export function parseUnifiedDiff(raw: string): ParsedDiffDocument {
-  const lines = raw.replace(/\r\n/g, '\n').split('\n');
-  const preambleLines: string[] = [];
-  const files: {
-    path: string;
-    oldPath: string;
-    status: 'modified' | 'added' | 'deleted' | 'renamed';
-    adds: number;
-    dels: number;
-    hunks: { header: string; startNewLine: number; lines: DiffLine[] }[];
-  }[] = [];
-
-  let curFile: (typeof files)[number] | null = null;
-  let curHunk: { header: string; startNewLine: number; lines: DiffLine[] } | null = null;
-  let oldLine = 0;
-  let newLine = 0;
-  let totalAdds = 0;
-  let totalDels = 0;
-
-  for (const line of lines) {
-    if (line.startsWith('diff --git ')) {
-      const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
-      curFile = {
-        oldPath: m?.[1] ?? '',
-        path: m?.[2] ?? line.slice(11).trim(),
-        status: 'modified',
-        adds: 0,
-        dels: 0,
-        hunks: [],
-      };
-      files.push(curFile);
-      curHunk = null;
-      continue;
-    }
-    if (!curFile) {
-      if (line.trim()) preambleLines.push(line);
-      continue;
-    }
-    if (line.startsWith('new file mode')) { curFile.status = 'added'; continue; }
-    if (line.startsWith('deleted file mode')) { curFile.status = 'deleted'; continue; }
-    if (line.startsWith('rename from ')) { curFile.status = 'renamed'; curFile.oldPath = line.slice(12).trim(); continue; }
-    if (line.startsWith('rename to ')) { curFile.path = line.slice(10).trim(); continue; }
-    if (line.startsWith('index ') || line.startsWith('--- ') || line.startsWith('+++ ')) {
-      if (line.startsWith('+++ b/')) curFile.path = line.slice(6).trim();
-      continue;
-    }
-    const hm = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(line);
-    if (hm) {
-      oldLine = Number(hm[1]) || 1;
-      newLine = Number(hm[2]) || 1;
-      curHunk = { header: line, startNewLine: newLine, lines: [] };
-      curFile.hunks.push(curHunk);
-      continue;
-    }
-    if (!curHunk) continue;
-    if (line.startsWith('+')) {
-      curHunk.lines.push({ kind: 'add', oldNo: null, newNo: newLine++, text: line.slice(1) });
-      curFile.adds++;
-      totalAdds++;
-    } else if (line.startsWith('-')) {
-      curHunk.lines.push({ kind: 'del', oldNo: oldLine++, newNo: null, text: line.slice(1) });
-      curFile.dels++;
-      totalDels++;
-    } else if (line.startsWith(' ')) {
-      curHunk.lines.push({ kind: 'ctx', oldNo: oldLine++, newNo: newLine++, text: line.slice(1) });
-    }
-  }
-
-  for (const f of files) {
-    for (const hk of f.hunks) annotateHunkWordDiffs(hk.lines);
-  }
-
-  return {
-    preamble: preambleLines.slice(0, 12).join('\n'),
-    files,
-    totalAdds,
-    totalDels,
-  };
 }
