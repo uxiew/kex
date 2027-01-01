@@ -278,12 +278,18 @@ const { onKeydown } = useKexKeys(store, '');
 const agentCommand = (bin: string) =>
   `if command -v ${bin} >/dev/null 2>&1; then ${bin}; else printf '没有找到 ${bin} 命令，装好后再试。\\n'; fi; exec "\${SHELL:-/bin/sh}" -i`;
 
+let prevListeningPorts: number[] = [];
 const activeListeningPorts = computed<number[]>(() => {
   const s = new Set<number>();
   for (const snap of Object.values(store.state.panes)) {
     for (const p of snap.ports ?? []) s.add(p);
   }
-  return [...s].sort((a, b) => a - b);
+  const next = [...s].sort((a, b) => a - b);
+  if (next.length === prevListeningPorts.length && next.every((v, i) => v === prevListeningPorts[i])) {
+    return prevListeningPorts;
+  }
+  prevListeningPorts = next;
+  return next;
 });
 
 // ---------- 命令面板与会话/窗口快速切换器条目 ----------

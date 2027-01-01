@@ -620,17 +620,87 @@ export function createNexStore() {
   }
 
   let metaRun: Promise<void> | undefined, metaNext: Promise<void> | undefined;
+  let lastWindowTitle = '';
+
+  function sameNumArray(a: readonly number[], b: readonly number[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
+  function samePaneUiMeta(a: PtyPaneMeta | undefined, b: PtyPaneMeta): boolean {
+    if (!a) return false;
+    if (
+      a.alive !== b.alive ||
+      a.exitCode !== b.exitCode ||
+      a.pid !== b.pid ||
+      a.cols !== b.cols ||
+      a.rows !== b.rows ||
+      a.scrollbackLen !== b.scrollbackLen ||
+      a.altScreen !== b.altScreen ||
+      a.appCursor !== b.appCursor ||
+      a.bracketedPaste !== b.bracketedPaste ||
+      a.mouseMode !== b.mouseMode ||
+      a.cursorRow !== b.cursorRow ||
+      a.cursorCol !== b.cursorCol ||
+      a.cursorVisible !== b.cursorVisible ||
+      a.sessionId !== b.sessionId ||
+      a.windowId !== b.windowId ||
+      a.title !== b.title ||
+      a.cwd !== b.cwd ||
+      a.gitBranch !== b.gitBranch ||
+      a.shell !== b.shell ||
+      a.agentName !== b.agentName ||
+      a.agentState !== b.agentState ||
+      a.agentKind !== b.agentKind ||
+      a.agentId !== b.agentId ||
+      a.agentTitle !== b.agentTitle ||
+      a.agentSummary !== b.agentSummary ||
+      a.progressState !== b.progressState ||
+      a.progressPct !== b.progressPct ||
+      a.unreadAlerts !== b.unreadAlerts ||
+      a.lastAlert !== b.lastAlert ||
+      a.lastCommandMs !== b.lastCommandMs ||
+      !sameNumArray(a.ports, b.ports) ||
+      !sameNumArray(a.promptRows, b.promptRows)
+    ) {
+      return false;
+    }
+    const fa = a.foreground ?? null, fb = b.foreground ?? null;
+    if ((fa === null) !== (fb === null)) return false;
+    if (fa && fb) {
+      if (fa.pid !== fb.pid || fa.cwd !== fb.cwd || fa.wrapped !== fb.wrapped || fa.argv.length !== fb.argv.length) return false;
+      for (let i = 0; i < fa.argv.length; i++) if (fa.argv[i] !== fb.argv[i]) return false;
+      const ra = fa.report ?? null, rb = fb.report ?? null;
+      if ((ra === null) !== (rb === null)) return false;
+      if (ra && rb) {
+        if (ra.cwd !== rb.cwd || ra.argv.length !== rb.argv.length) return false;
+        for (let i = 0; i < ra.argv.length; i++) if (ra.argv[i] !== rb.argv[i]) return false;
+      }
+    }
+    return true;
+  }
+
   function refreshPanes(): Promise<void> {
     if (metaRun) return metaNext ??= metaRun.then(() => { metaNext = undefined; return refreshPanes(); });
     return metaRun = pty.list().then(list => {
       let changed = false;
       for (const m of list) {
         if (helperPanes.has(m.id)) continue;
-        changed = trackResume(m) || state.panes[m.id]?.cwd !== m.cwd || changed;
-        state.panes[m.id] = m;
+        const prev = state.panes[m.id];
+        changed = trackResume(m) || prev?.cwd !== m.cwd || changed;
+        if (!samePaneUiMeta(prev, m)) {
+          state.panes[m.id] = m;
+        }
       }
       if (changed) scheduleSaveTopology();
-      if (mainTab.value) void setWindowTitle(tabTitle(mainTab.value));
+      if (mainTab.value) {
+        const nextTitle = tabTitle(mainTab.value);
+        if (nextTitle !== lastWindowTitle) {
+          lastWindowTitle = nextTitle;
+          void setWindowTitle(nextTitle);
+        }
+      }
     }).catch(() => {}).finally(() => { metaRun = undefined; });
   }
 
@@ -2325,7 +2395,6 @@ export function createNexStore() {
 
   // ---------- 挂载底层 PTY / rex / kex CLI 实时事件 ----------
   const stops: (() => void)[] = [];
-  let settleTimer: ReturnType<typeof setTimeout> | undefined;
 
   async function boot(): Promise<void> {
     applyNexTheme(currentThemeObj.value);
@@ -2353,8 +2422,6 @@ export function createNexStore() {
         pty.on('meta', ({ paneId }) => {
           if (helperPanes.has(paneId)) return;
           void refreshPanes();
-          clearTimeout(settleTimer);
-          settleTimer = setTimeout(() => void rescanAllPorts(), 1500);
         }),
         pty.on('alert', ({ paneId, message }) => {
           if (helperPanes.has(paneId)) return;
@@ -2540,7 +2607,6 @@ export function createNexStore() {
   }
 
   function dispose(): void {
-    clearTimeout(settleTimer);
     for (const t of leaving.values()) clearTimeout(t);
     for (const pid of helperPanes) void pty.close(pid).catch(() => {});
     helperPanes.clear();
