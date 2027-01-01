@@ -158,20 +158,22 @@ export const PreviewPane = defineComponent({
 
       const baseDir = m.mode === 'diff' ? m.target : dirname(m.target);
       const canDragPane = (p.split || p.floating) && !p.zoomed && Boolean(p.onHeaderDrag);
+      const showMultiControls = p.split || p.floating || p.zoomed;
 
       return (
         <ContextMenu items={menu()} class="col grow">
           <View
             ariaLabel={`预览 ${m.title}`}
-            class={`relative col grow rounded-8 bg-surface ${p.floating ? (active.value ? 'border-1 border-accent shadow-lg' : 'border-1 border-line shadow-lg') : (p.split && active.value ? 'border-1 border-accent' : 'border-1 border-line')}`}
+            class={`relative col grow rounded-8 bg-surface ${p.floating ? 'border-1 border-line shadow-lg' : 'border-1 border-line'}`}
             onClick={activate}
           >
             {/* 顶部紧凑预览工具栏（分屏或悬浮态下按住标题区即可跨窗格拖拽停靠或上拖变标签页） */}
-            <View class="row items-center justify-between gap-8 px-10 h-32 bg-panel">
+            <View class="row items-center justify-between gap-8 px-10 h-32 rounded-t-7 bg-panel border-b border-line">
               <View
                 draggable={canDragPane}
                 onDrag={canDragPane ? (e: DragEvent) => p.onHeaderDrag?.(p.paneId, e) : undefined}
                 class="row items-center gap-6 grow"
+                style={{ width: 0 }}
               >
                 <UiIcon
                   name={kind.value === 'diff' ? 'gitBranch' : kind.value === 'markdown' ? 'file' : 'fileCode'}
@@ -235,20 +237,24 @@ export const PreviewPane = defineComponent({
                   ariaLabel="刷新预览"
                   onClick={() => { void p.store.reloadPreviewPane(p.paneId, true); }}
                 />
-                <UiButton
-                  variant={p.floating ? 'secondary' : 'ghost'}
-                  size="xs"
-                  icon="copy"
-                  ariaLabel={p.floating ? '归位至平铺分屏' : '弹出为画中画浮窗'}
-                  onClick={() => { p.store.toggleFloatPane(p.paneId); }}
-                />
-                <UiButton
-                  variant={p.zoomed ? 'secondary' : 'ghost'}
-                  size="xs"
-                  icon={p.zoomed ? 'minimize' : 'maximize'}
-                  ariaLabel={p.zoomed ? '还原分屏' : '最大化预览'}
-                  onClick={() => { p.store.toggleZoom(p.paneId); }}
-                />
+                {showMultiControls ? (
+                  <UiButton
+                    variant={p.floating ? 'secondary' : 'ghost'}
+                    size="xs"
+                    icon="copy"
+                    ariaLabel={p.floating ? '归位至平铺分屏' : '弹出为画中画浮窗'}
+                    onClick={() => { p.store.toggleFloatPane(p.paneId); }}
+                  />
+                ) : null}
+                {showMultiControls ? (
+                  <UiButton
+                    variant={p.zoomed ? 'secondary' : 'ghost'}
+                    size="xs"
+                    icon={p.zoomed ? 'minimize' : 'maximize'}
+                    ariaLabel={p.zoomed ? '还原分屏' : '最大化预览'}
+                    onClick={() => { p.store.toggleZoom(p.paneId); }}
+                  />
+                ) : null}
                 <UiButton
                   variant="ghost"
                   size="xs"
@@ -269,7 +275,7 @@ export const PreviewPane = defineComponent({
                 <Empty icon="alertTriangle" title="无法读取预览目标" description={m.error} />
               </View>
             ) : kind.value === 'image' ? (
-              <View class="col grow items-center justify-center p-16 gap-10 bg-termBg">
+              <View class="col grow items-center justify-center p-16 gap-10 rounded-b-7 bg-termBg">
                 <Image src={m.target} fit="contain" alt={m.title} class="grow" />
                 <Text selectable class="text-11 mono text-muted">{m.target}</Text>
               </View>
@@ -312,7 +318,7 @@ export const PreviewPane = defineComponent({
                   if (blk.kind === 'code') {
                     return (
                       <View key={idx} class="col rounded-6 border-1 border-line bg-termBg">
-                        <View class="row items-center justify-between px-10 h-26 bg-panel">
+                        <View class="row items-center justify-between px-10 h-26 rounded-t-5 bg-panel">
                           <Text class="text-11 mono text-muted">{blk.lang || 'code'}</Text>
                           <View class="row items-center gap-6">
                             <UiButton
@@ -379,7 +385,7 @@ export const PreviewPane = defineComponent({
                   if (blk.kind === 'table') {
                     return (
                       <View key={idx} class="col rounded-6 border-1 border-line bg-panel">
-                        <View class="row items-center px-8 py-6 bg-control gap-8">
+                        <View class="row items-center px-8 py-6 rounded-t-5 bg-control gap-8">
                           {blk.headers.map((hCell, hi) => (
                             <View key={hi} class="grow">
                               <RichText text={hCell.text} spans={hCell.spans} class="text-12 bold text-text wrap" />
@@ -437,7 +443,7 @@ export const PreviewPane = defineComponent({
                 openFileLabel="打开文件"
                 emptyTitle={m.diffScope === 'worktree' ? '当前工作区干净，无未提交变更' : '未找到匹配的变更块'}
                 emptyDescription={m.diffScope === 'worktree' ? '可点击右上角「HEAD 提交」查看最近一次提交的完整代码补丁' : '请调整过滤关键字'}
-                class="bg-termBg"
+                class="mx-2 mb-3 bg-termBg"
                 onUpdate:mode={next => p.store.setDiffViewMode(next)}
                 onLine-click={({ file, lineNumber }) => {
                   void p.store.openInConfiguredEditor(joinPath(m.target, file.path), lineNumber, 1);
@@ -449,7 +455,7 @@ export const PreviewPane = defineComponent({
               />
             ) : (
               /* 带定位行高亮与着色富文本的源码查看器 */
-              <ScrollView selectable class="col grow p-12 gap-6 bg-termBg">
+              <ScrollView selectable class="col grow p-12 gap-6 rounded-b-7 bg-termBg">
                 {m.line && m.line > 0 ? (
                   <View class="row items-center justify-between px-10 py-5 rounded-5 bg-select border-1 border-accent">
                     <Text class="text-12 mono text-accent">

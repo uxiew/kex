@@ -4,7 +4,7 @@
 // - 支持按住窗格标题栏跨分屏五向磁吸停靠、外边缘跨列切分、画中画自由拖拽/右下角缩放以及向上拖入顶部胶囊栏变身为独立标签页。
 import { computed, defineComponent, nextTick, onMounted, ref, shallowRef, watch, type PropType } from 'vue';
 import { basename, pty, type PtyTheme } from '@kuaw/native';
-import { Terminal, Text, Tooltip, View, type DragEvent, type TerminalHandle } from '@kuaw/vue';
+import { Terminal, Text, View, type DragEvent, type TerminalHandle } from '@kuaw/vue';
 import { ContextMenu, Progress, Tag, UiIcon, type UiMenuItem } from '@kuaw/ui';
 import { APP_KEYS } from './keymap.ts';
 import { stateDotClass, type NexStore, type NexWindow } from './store.ts';
@@ -92,14 +92,11 @@ export const TerminalPane = defineComponent({
       const comfortable = st.prefs.paneStyle === 'comfortable';
       const durSec = m && m.lastCommandMs >= 1000 ? `${(m.lastCommandMs / 1000).toFixed(1)}s` : '';
       const canDragPane = (p.split || p.floating) && !p.zoomed && Boolean(p.onHeaderDrag);
-      const borderCls = p.floating
-        ? (active.value ? 'border-1 border-accent shadow-lg' : 'border-1 border-line shadow-lg')
-        : p.zoomed
-          ? 'border-1 border-accent'
-          : (p.split && active.value ? 'border-1 border-accent' : 'border-1 border-line');
+      const showMultiControls = p.split || p.floating || p.zoomed;
+      const borderCls = p.floating ? 'border-1 border-line shadow-lg' : 'border-1 border-line';
       const headerCls = comfortable
-        ? 'row items-center justify-between gap-6 px-10 h-26 bg-panel'
-        : 'row items-center justify-between gap-6 px-10 h-26 bg-termBg';
+        ? 'row items-center justify-between gap-6 px-10 h-26 rounded-t-7 bg-panel'
+        : 'row items-center justify-between gap-6 px-10 h-26';
 
       return (
         <ContextMenu items={menu()} class="col grow">
@@ -109,7 +106,7 @@ export const TerminalPane = defineComponent({
             onFileDragLeave={() => { dropOver.value = false; }}
             onFileDrop={ev => { dropOver.value = false; void p.store.dropFilesToPane(p.paneId, ev.paths); }}
           >
-            {/* Rex 风格内联窗格顶栏（左侧 >_ 标题与拖拽手柄，右侧五联分屏 / 悬浮 PiP / 缩放 / 关闭微型按钮） */}
+            {/* Rex 风格内联窗格顶栏（左侧 >_ 标题与拖拽手柄，右侧分屏 / 悬浮 PiP / 缩放 / 关闭微型按钮） */}
             <View
               class={headerCls}
               onClick={() => { if (!active.value) p.store.focusPane(p.paneId); }}
@@ -118,6 +115,7 @@ export const TerminalPane = defineComponent({
                 draggable={canDragPane}
                 onDrag={canDragPane ? (e: DragEvent) => p.onHeaderDrag?.(p.paneId, e) : undefined}
                 class="row items-center gap-6 grow"
+                style={{ width: 0 }}
               >
                 {comfortable ? (
                   <View class={`w-7 h-7 rounded-4 ${m?.alive ? (stateDotClass(m.agentState) || (active.value ? 'bg-accent' : 'bg-muted')) : 'bg-muted'}`} />
@@ -150,31 +148,27 @@ export const TerminalPane = defineComponent({
               </View>
 
               <View class="row items-center gap-2">
-                <Tooltip content={`向右分屏 (${p.store.shortcutFor('pane.splitRight')})`}>
-                  <View
-                    role="button"
-                    ariaLabel="向右分屏"
-                    class="row items-center justify-center w-20 h-20 rounded-4"
-                    hoverClass="bg-control"
-                    activeClass="bg-select"
-                    onClick={(e: { stopPropagation: () => void }) => { e.stopPropagation(); p.store.focusPane(p.paneId); void p.store.splitActivePane('right'); }}
-                  >
-                    <UiIcon name="splitHorizontal" size={11} class="text-muted" />
-                  </View>
-                </Tooltip>
-                <Tooltip content={`向下分屏 (${p.store.shortcutFor('pane.splitDown')})`}>
-                  <View
-                    role="button"
-                    ariaLabel="向下分屏"
-                    class="row items-center justify-center w-20 h-20 rounded-4"
-                    hoverClass="bg-control"
-                    activeClass="bg-select"
-                    onClick={(e: { stopPropagation: () => void }) => { e.stopPropagation(); p.store.focusPane(p.paneId); void p.store.splitActivePane('below'); }}
-                  >
-                    <UiIcon name="splitVertical" size={11} class="text-muted" />
-                  </View>
-                </Tooltip>
-                <Tooltip content={p.floating ? '归位至平铺分屏 (Ctrl+B F)' : '弹出为画中画浮窗 (Ctrl+B F)'}>
+                <View
+                  role="button"
+                  ariaLabel="向右分屏"
+                  class="row items-center justify-center w-20 h-20 rounded-4"
+                  hoverClass="bg-control"
+                  activeClass="bg-select"
+                  onClick={(e: { stopPropagation: () => void }) => { e.stopPropagation(); p.store.focusPane(p.paneId); void p.store.splitActivePane('right'); }}
+                >
+                  <UiIcon name="splitHorizontal" size={11} class="text-muted" />
+                </View>
+                <View
+                  role="button"
+                  ariaLabel="向下分屏"
+                  class="row items-center justify-center w-20 h-20 rounded-4"
+                  hoverClass="bg-control"
+                  activeClass="bg-select"
+                  onClick={(e: { stopPropagation: () => void }) => { e.stopPropagation(); p.store.focusPane(p.paneId); void p.store.splitActivePane('below'); }}
+                >
+                  <UiIcon name="splitVertical" size={11} class="text-muted" />
+                </View>
+                {showMultiControls ? (
                   <View
                     role="button"
                     ariaLabel={p.floating ? '归位至平铺分屏' : '弹出为画中画浮窗'}
@@ -185,8 +179,8 @@ export const TerminalPane = defineComponent({
                   >
                     <UiIcon name="copy" size={11} class={p.floating ? 'text-accent' : 'text-muted'} />
                   </View>
-                </Tooltip>
-                <Tooltip content={p.zoomed ? '还原分屏' : '最大化窗格'}>
+                ) : null}
+                {showMultiControls ? (
                   <View
                     role="button"
                     ariaLabel={p.zoomed ? '还原分屏' : '最大化窗格'}
@@ -197,33 +191,29 @@ export const TerminalPane = defineComponent({
                   >
                     <UiIcon name={p.zoomed ? 'minimize' : 'maximize'} size={11} class={p.zoomed ? 'text-accent' : 'text-muted'} />
                   </View>
-                </Tooltip>
-                {p.floating && !p.zoomed ? (
-                  <Tooltip content={p.minimized ? '展开画中画浮窗' : '折叠画中画浮窗'}>
-                    <View
-                      role="button"
-                      ariaLabel={p.minimized ? '展开画中画浮窗' : '折叠画中画浮窗'}
-                      class="row items-center justify-center w-20 h-20 rounded-4"
-                      hoverClass="bg-control"
-                      activeClass="bg-select"
-                      onClick={(e: { stopPropagation: () => void }) => { e.stopPropagation(); p.store.toggleMinimizeFloatPane(p.paneId); }}
-                    >
-                      <UiIcon name={p.minimized ? 'chevronUp' : 'minus'} size={11} class="text-muted" />
-                    </View>
-                  </Tooltip>
                 ) : null}
-                <Tooltip content="关闭窗格">
+                {p.floating && !p.zoomed ? (
                   <View
                     role="button"
-                    ariaLabel="关闭窗格"
+                    ariaLabel={p.minimized ? '展开画中画浮窗' : '折叠画中画浮窗'}
                     class="row items-center justify-center w-20 h-20 rounded-4"
                     hoverClass="bg-control"
-                    activeClass="bg-dangerBg"
-                    onClick={(e: { stopPropagation: () => void }) => { e.stopPropagation(); void p.store.requestClosePane(p.paneId, 'ui'); }}
+                    activeClass="bg-select"
+                    onClick={(e: { stopPropagation: () => void }) => { e.stopPropagation(); p.store.toggleMinimizeFloatPane(p.paneId); }}
                   >
-                    <UiIcon name="close" size={11} class="text-muted" />
+                    <UiIcon name={p.minimized ? 'chevronUp' : 'minus'} size={11} class="text-muted" />
                   </View>
-                </Tooltip>
+                ) : null}
+                <View
+                  role="button"
+                  ariaLabel="关闭窗格"
+                  class="row items-center justify-center w-20 h-20 rounded-4"
+                  hoverClass="bg-control"
+                  activeClass="bg-dangerBg"
+                  onClick={(e: { stopPropagation: () => void }) => { e.stopPropagation(); void p.store.requestClosePane(p.paneId, 'ui'); }}
+                >
+                  <UiIcon name="close" size={11} class="text-muted" />
+                </View>
               </View>
             </View>
 
@@ -240,7 +230,7 @@ export const TerminalPane = defineComponent({
                 fontFamily={st.prefs.fontFamily}
                 fontSize={st.prefs.fontSize}
                 lineHeight={st.prefs.lineHeight}
-                padding={10}
+                padding={8}
                 dim={p.split && !p.floating && !p.zoomed && !active.value ? 0.32 : 0}
                 theme={theme.value}
                 leader={p.store.shortcutFor('pane.leader')}
@@ -250,7 +240,7 @@ export const TerminalPane = defineComponent({
                 cursorGlide={p.store.effectiveCursorGlideMs.value}
                 smoothScroll={st.prefs.smoothScroll}
                 ariaLabel={`终端 ${p.paneId}`}
-                class="grow"
+                class="grow mx-2 mb-3"
                 onFocus={() => { if (!active.value) p.store.focusPane(p.paneId); }}
                 onLink={(url, info) => { void p.store.openTerminalLink(url, info); }}
                 onPaste={txt => p.store.handleTerminalPaste(p.paneId, txt)}

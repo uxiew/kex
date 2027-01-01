@@ -27,6 +27,7 @@ const paths = tc.mode === 'repo'
       '@kuaw/native': [join(tc.kuawRoot, 'packages/native/src/index.ts')],
       '@kuaw/native/*': [join(tc.kuawRoot, 'packages/native/src/*.ts')],
       '@kuaw/vue': [join(tc.kuawRoot, 'packages/vue/src/index.ts')],
+      '@kuaw/vue/vue': [join(tc.kuawRoot, 'packages/vue/src/vue.ts')],
       '@kuaw/vue/env': [join(tc.kuawRoot, 'packages/vue/src/env.d.ts')],
       '@kuaw/vue/jsx-runtime': [join(tc.kuawRoot, 'packages/vue/src/jsx-runtime.ts')],
       '@kuaw/vue/jsx-dev-runtime': [join(tc.kuawRoot, 'packages/vue/src/jsx-runtime.ts')],

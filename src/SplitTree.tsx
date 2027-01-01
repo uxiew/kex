@@ -1,13 +1,13 @@
 // 扁平空间舞台分屏与画中画浮窗渲染器（<SplitTree> + <MainArea>，对标 Superlogical Rex 120Hz 空间连续动效）：
 // - 所有窗格（平铺分屏 + 窗口内画中画悬浮 PiP + 单窗格最大化 Zoom）在同一扁平相对舞台中按稳定 paneId 常驻挂载，零组件卸载重挂；
-// - 分屏切分、关闭坍缩、五向互换/重排、外边缘跨列整宽停靠、标签拖入分屏、画中画弹出/归位、最大化展开与缩回全程由 C11 120Hz VSync OP_ANIM 驱动 (x, y, width, height) FLIP 连续插值；
-// - 单例 <DockDropOverlay> 跨目标窗格与外边缘平滑形变磁吸，并支持将任意平铺或悬浮窗格向上拖入顶栏胶囊槽无损变身为独立标签页。
+// - 分屏切分、关闭坍缩、五向互换/重排、外边缘跨列整宽停靠、标签拖入分屏、画中画弹出/归位、最大化展开与缩回全程由 C11 120Hz VSync OP_ANIM 零重排复合通道 (x, y, scale, opacity) 驱动，避免逐帧 Yoga 重排与 PTY SIGWINCH 风暴；
+// - 单窗格最大化展开落地后通过 NF_HIDE 隐藏底层被遮挡窗格以消除后台光标重绘开销，单例 <DockDropOverlay> 跨目标窗格与外边缘平滑形变磁吸。
 import {
   computed, defineComponent, nextTick, onBeforeUnmount, onMounted, queuePostFlushCb,
-  ref, shallowRef, watch, type PropType,
+  ref, shallowRef, watch, withDirectives, type PropType,
 } from 'vue';
 import { resolveMotionTiming } from '@kuaw/runtime';
-import { useAnimate, useViewport, View, type DragEvent, type NodeHandle } from '@kuaw/vue';
+import { useAnimate, useViewport, View, vShow, type DragEvent, type NodeHandle } from '@kuaw/vue';
 import { DockDropOverlay, Empty, resolveDockDropZone, UiButton, type DockZone } from '@kuaw/ui';
 import { computeTiledLayout, type SplitGutter, type StageRect } from './layout.ts';
 import { PreviewPane } from './PreviewPane.tsx';
@@ -108,8 +108,10 @@ export const SplitTree = defineComponent({
     const paneEls = new Map<number, NodeHandle>();
     const internalDrop = shallowRef<WorkspaceDropTarget | null>(null);
     const unzoomingId = shallowRef<number>(0);
+    const zoomFlightActive = shallowRef<boolean>(false);
 
     let unzoomTimer: ReturnType<typeof setTimeout> | undefined;
+    let zoomFlightTimer: ReturnType<typeof setTimeout> | undefined;
     let prevBoxes = new Map<number, RenderPaneBox>();
     let prevTabId = p.tab.id;
     let prevStageW = 0;
@@ -161,6 +163,7 @@ export const SplitTree = defineComponent({
 
     onBeforeUnmount(() => {
       if (unzoomTimer) clearTimeout(unzoomTimer);
+      if (zoomFlightTimer) clearTimeout(zoomFlightTimer);
     });
 
     watch(
@@ -168,7 +171,7 @@ export const SplitTree = defineComponent({
       () => { void nextTick(refreshStageMeasure); },
     );
 
-    // 监听 zoomedPaneId 退出：在 210ms 缩回飞行动画期间保留高 zIndex，使窗格如 Rex 原生般悬浮缩回原槽位
+    // 监听 zoomedPaneId 切换：展开飞行期间保留底层可见并在 220ms 落地后隐藏底层窗格消除后台 CPU 重绘；退出最大化时立即恢复底层可见并保留高 zIndex 悬浮缩回
     watch(
       () => p.tab.zoomedPaneId,
       (now, was) => {
@@ -176,15 +179,29 @@ export const SplitTree = defineComponent({
           clearTimeout(unzoomTimer);
           unzoomTimer = undefined;
         }
-        if (!now && was) {
-          unzoomingId.value = was;
-          unzoomTimer = setTimeout(() => {
-            unzoomingId.value = 0;
+        if (zoomFlightTimer) {
+          clearTimeout(zoomFlightTimer);
+          zoomFlightTimer = undefined;
+        }
+        if (now) {
+          unzoomingId.value = 0;
+          zoomFlightActive.value = true;
+          zoomFlightTimer = setTimeout(() => {
+            zoomFlightActive.value = false;
           }, 220);
         } else {
-          unzoomingId.value = 0;
+          zoomFlightActive.value = false;
+          if (was) {
+            unzoomingId.value = was;
+            unzoomTimer = setTimeout(() => {
+              unzoomingId.value = 0;
+            }, 220);
+          } else {
+            unzoomingId.value = 0;
+          }
         }
       },
+      { flush: 'sync' },
     );
 
     const tiledLayout = computed(() => {
@@ -297,7 +314,7 @@ export const SplitTree = defineComponent({
             if (!was) {
               if (oldBoxes.size > 0) {
                 void anim(hdl, {
-                  from: { opacity: 0, scale: 0.975 },
+                  from: { opacity: 0, scale: 0.965 },
                   to: { opacity: 1, scale: 1 },
                   duration: Math.round(duration * 0.88),
                   easing: 'ease-out',
@@ -305,14 +322,25 @@ export const SplitTree = defineComponent({
               }
               continue;
             }
-            const dx = was.x - box.x;
-            const dy = was.y - box.y;
+            const cx0 = was.x + was.width * 0.5;
+            const cy0 = was.y + was.height * 0.5;
+            const cx1 = box.x + box.width * 0.5;
+            const cy1 = box.y + box.height * 0.5;
+            const centerDx = cx0 - cx1;
+            const centerDy = cy0 - cy1;
             const dw = Math.abs(was.width - box.width);
             const dh = Math.abs(was.height - box.height);
-            if (Math.abs(dx) < 1.5 && Math.abs(dy) < 1.5 && dw < 1.5 && dh < 1.5) continue;
+            if (Math.abs(centerDx) < 1.5 && Math.abs(centerDy) < 1.5 && dw < 1.5 && dh < 1.5) continue;
+            const sx = was.width / Math.max(1, box.width);
+            const sy = was.height / Math.max(1, box.height);
+            const s0 = sx <= 1.001 && sy <= 1.001
+              ? Math.max(0.42, Math.min(1, Math.sqrt(sx * sy)))
+              : sx >= 0.999 && sy >= 0.999
+                ? Math.min(2.4, Math.max(1, Math.min(sx, sy)))
+                : 0.94;
             void anim(hdl, {
-              from: { x: dx, y: dy, width: was.width, height: was.height },
-              to: { x: 0, y: 0, width: box.width, height: box.height },
+              from: { x: centerDx, y: centerDy, scale: s0 },
+              to: { x: 0, y: 0, scale: 1 },
               duration,
               easing: 'ease-out',
               fromCurrent: true,
@@ -332,12 +360,17 @@ export const SplitTree = defineComponent({
 
     const activeDropOverlay = computed<WorkspaceDropTarget | null>(() => internalDrop.value ?? externalDrop.value);
 
+    const paneBinders = new Map<number, (el: unknown) => void>();
     function bindPaneEl(paneId: number, el: unknown) {
-      if (el && typeof (el as NodeHandle).measure === 'function') paneEls.set(paneId, el as NodeHandle);
-      else paneEls.delete(paneId);
+      if (el && typeof (el as NodeHandle).measure === 'function') {
+        paneEls.set(paneId, el as NodeHandle);
+      } else {
+        paneEls.delete(paneId);
+        paneBinders.delete(paneId);
+        prevBoxes.delete(paneId);
+      }
     }
 
-    const paneBinders = new Map<number, (el: unknown) => void>();
     function binderForPane(paneId: number) {
       let fn = paneBinders.get(paneId);
       if (!fn) {
@@ -508,48 +541,52 @@ export const SplitTree = defineComponent({
 
       return (
         <View ref={stageRef as any} class="relative col grow bg-chromeBg">
-          {boxes.map(box => (
-            <View
-              key={`stage-pane-${box.paneId}`}
-              ref={binderForPane(box.paneId)}
-              class="absolute col"
-              style={{
-                left: box.x,
-                top: box.y,
-                width: box.width,
-                height: box.height,
-                zIndex: box.zIndex,
-              }}
-            >
-              {box.paneId < 0 ? (
-                <PreviewPane
-                  key={`prev-${box.paneId}`}
-                  paneId={box.paneId}
-                  store={p.store}
-                  tab={win}
-                  split={isMulti}
-                  floating={box.floating}
-                  minimized={box.minimized}
-                  zoomed={box.zoomed}
-                  onHeaderDrag={onHeaderDrag}
-                  onResizeDrag={onResizeDrag}
-                />
-              ) : (
-                <TerminalPane
-                  key={`pane-${box.paneId}`}
-                  paneId={box.paneId}
-                  store={p.store}
-                  tab={win}
-                  split={isMulti}
-                  floating={box.floating}
-                  minimized={box.minimized}
-                  zoomed={box.zoomed}
-                  onHeaderDrag={onHeaderDrag}
-                  onResizeDrag={onResizeDrag}
-                />
-              )}
-            </View>
-          ))}
+          {boxes.map(box => {
+            const paneShown = !win.zoomedPaneId || box.paneId === win.zoomedPaneId || zoomFlightActive.value;
+            return withDirectives(
+              <View
+                key={`stage-pane-${box.paneId}`}
+                ref={binderForPane(box.paneId)}
+                class="absolute col"
+                style={{
+                  left: box.x,
+                  top: box.y,
+                  width: box.width,
+                  height: box.height,
+                  zIndex: box.zIndex,
+                }}
+              >
+                {box.paneId < 0 ? (
+                  <PreviewPane
+                    key={`prev-${box.paneId}`}
+                    paneId={box.paneId}
+                    store={p.store}
+                    tab={win}
+                    split={isMulti}
+                    floating={box.floating}
+                    minimized={box.minimized}
+                    zoomed={box.zoomed}
+                    onHeaderDrag={onHeaderDrag}
+                    onResizeDrag={onResizeDrag}
+                  />
+                ) : (
+                  <TerminalPane
+                    key={`pane-${box.paneId}`}
+                    paneId={box.paneId}
+                    store={p.store}
+                    tab={win}
+                    split={isMulti}
+                    floating={box.floating}
+                    minimized={box.minimized}
+                    zoomed={box.zoomed}
+                    onHeaderDrag={onHeaderDrag}
+                    onResizeDrag={onResizeDrag}
+                  />
+                )}
+              </View>,
+              [[vShow as any, paneShown]],
+            );
+          })}
 
           {gutters.map(g => (
             <View
