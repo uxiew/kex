@@ -1,24 +1,8 @@
 import {
-  allocNodeSpan,
-  computed,
-  createBlueprintHandle,
-  createEffectScope,
-  createStyleTableRuntime,
-  effect,
-  f32Bits,
-  inject,
-  kBatch,
-  KUAW_ROOT,
-  listenKuawNode,
-  mountBlueprint,
-  mountConditionalBlock,
-  mountForBlock,
-  provide,
-  releaseNodeSpan,
-  setKuawInputValue,
-  shallowRef,
-  syncKuawOverlay,
-  withPropDefaults,
+  allocNodeSpan, computed, createBlueprintHandle, createEffectScope, createStyleTableRuntime,
+  effect, f32Bits, inject, kBatch, KUAW_ROOT, listenKuawNode, mountBlueprint,
+  mountConditionalBlock, mountForBlock, provide, releaseNodeSpan, setKuawInputValue,
+  shallowRef, syncKuawOverlay, withPropDefaults,
 } from "./runtime.mjs";
 
 const __ST_0 = /* @__PURE__ */ createStyleTableRuntime([{"words":[67174529,0,0,0,0,0,33687046,0,851968,4059429375,253176575,3419791871]},{"words":[0,0,0,0,0,0,0,0,720896,0,859919871,3806916863]}], [[0,[[1,0,[[6,50530312]]]]]]);

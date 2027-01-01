@@ -1,24 +1,8 @@
 import {
-  allocNodeSpan,
-  computed,
-  createBlueprintHandle,
-  createEffectScope,
-  createStyleTableRuntime,
-  effect,
-  f32Bits,
-  inject,
-  kBatch,
-  KUAW_ROOT,
-  listenKuawNode,
-  mountBlueprint,
-  mountConditionalBlock,
-  mountForBlock,
-  provide,
-  releaseNodeSpan,
-  setKuawInputValue,
-  shallowRef,
-  syncKuawOverlay,
-  withPropDefaults,
+  allocNodeSpan, computed, createBlueprintHandle, createEffectScope, createStyleTableRuntime,
+  effect, f32Bits, inject, kBatch, KUAW_ROOT, listenKuawNode, mountBlueprint,
+  mountConditionalBlock, mountForBlock, provide, releaseNodeSpan, setKuawInputValue,
+  shallowRef, syncKuawOverlay, withPropDefaults,
 } from "./runtime.mjs";
 
 const __ST_0 = /* @__PURE__ */ createStyleTableRuntime([{"words":[129,0,0,0,0,0,0,0,851976,0,253176575,3806916863]},{"words":[67108868,0,1090519040,0,0,0,0,0,851968,3806916863,253176575,3806916863]},{"words":[67108864,0,1090519040,0,0,0,0,0,851968,413161727,253176575,3806916863],"tokens":[{"wordIndex":9,"cssName":"--kuav-primary","fallbackRgba":413161727}]},{"words":[0,0,0,0,0,0,0,0,786432,0,859919871,3806916863],"tokens":[{"wordIndex":10,"cssName":"--kuav-text","fallbackRgba":859919871}]}], []);
