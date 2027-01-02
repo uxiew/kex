@@ -1,18 +1,9 @@
-export interface ExternalKuawBridge {
-  readonly batch: {
-    op(o: number, a: number, b?: number, c?: number): void;
-    text(id: number, s: string, ack: number): void;
-    hint(id: number, s: string): void;
-    words(o: number, a: (number | string)[]): void;
-    commit(): void;
-  };
-  alloc(span?: number): number;
-  release(id: number, span?: number): void;
-  allocBlueprintId(): number;
-}
-export interface KuawRef<T> { value: T; }
-export interface MountedBlock { readonly rootIds: number[]; dispose(): void; }
-export function shallowRef<T>(v: T): KuawRef<T>;
+// 由 @kuaw/kuav-target 的 sync.mjs 生成，不要手改：下次生成会盖掉。
+export interface KuavCell<T = unknown> { value: T }
+export interface MountedBlock { readonly rootIds: number[]; dispose(): void }
+export function shallowRef<T>(v: T): KuavCell<T>;
+export function connectKuawRuntimeBridge(b: unknown): void;
+export function retheme(): void;
+/** 自己起一套颜色，不跟 kuaw 的主题走 */
 export function defineKuavTheme(name: string, vars: Readonly<Record<string, string | number>>): void;
 export function setKuavTheme(name: string): void;
-export function connectKuawRuntimeBridge(b: ExternalKuawBridge | null): void;

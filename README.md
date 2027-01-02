@@ -13,7 +13,7 @@
 - **原生 120Hz 丝滑动效与光标物理引擎**：终端光标支持 120Hz 临界阻尼弹簧滑行（`Cursor Glide`，连续击键无损保留动量且零过冲）、聚焦态智能闪烁（持续打字自动常亮）、四种光标形态热切与触控板亚行像素级平滑回滚；全工作台按钮、标题栏标签、侧边栏会话切换与浮层抽屉均享有 C11 微内核 UI 线程 `hoverClass` / `activeClass` 120ms 自动平滑色彩过渡（支持半途反向折返），刷屏与动效全程零 JS 逐帧桥接。
 - **`kex`（同构别名 `rex`）本地多智能体编排 CLI 与监听端口实时发现**：自动在 `127.0.0.1` 随机端口启动 256-bit CSPRNG Bearer Token（`server.json` `0600`）控制服务，终端内脚本或 AI 智能体可直接编排会话、兄弟终端分屏与原生文档/Diff 预览分屏；零子进程 `fork` 自动扫描各窗格子进程树监听的本地 TCP 端口（`:3000` / `:5173` 等，点击胶囊一键在浏览器打开，或用 `kex ports [-q]` / `Ctrl+B I` 诊断抽屉实时检视），支持 `kex skill` 与设置页一键写入 `~/.claude/skills/kex` 及 `~/.agents/skills/kex`。
 - **双窗格形态、单标签静音、长命令完成提醒与点击录制快捷键**：架构全面解耦 `@kuaw/native` 原生扩展层与 `@kuaw/ui` 高阶工作台组件，支持 **Compact（沉浸全屏无栏）与 Comfortable（26px 独立标题、Git 分支、命令耗时与端口快捷栏）** 实时切换、单窗口标签通知静音（`Ctrl+B Q`）、后台长耗时 Shell 命令（`OSC 133`）完成提醒、偏好设置内点击直接录制重映射快捷键，以及 15 套实时图标与 **Ghostty、iTerm2 `.itermcolors`、Nex JSON、Windows Terminal JSON** 四合一主题工坊。
-- **`kuav` 零 VDOM 静态蓝图与 `@kuav/ui` 单源组件共生渲染**：集成 `kuav` 编译期 `<style scoped>` 位掩码拍平器与 `alien-signals` 响应式桥（`src/kuav/`），`kuav/*.vue`（如诊断抽屉顶部的 `<KuavTelemetryStrip>` 遥测条）与按需引入的 `@kuav/ui` 组件（`<KuavBadge>` / `<KuavKbd>` / `<KuavProgress>`）在构建前预编译为 C11 `OP_DEFBP` 静态蓝图与 48 字节预编码 `KStyle`（隔离 `32768..65535` 样式命名空间，点击路由精准限定于归属节点集合），与 `@kuaw/vue` 宿主共享同一 25-opcode 二进制批处理缓冲并支持 `O(1)` 终端主题令牌实时热切换（`pnpm run kuav:check` / `pnpm run kuav:sync`）。
+- **`kuav` 零 VDOM 静态蓝图与 `@kuav/ui` 单源组件共生渲染**：集成 `kuav` 编译期 `<style scoped>` 位掩码拍平器与 `alien-signals` 响应式桥（`src/kuav/`），`kuav/*.vue`（如诊断抽屉顶部的 `<KuavTelemetryStrip>` 遥测条）与按需引入的 `@kuav/ui` 组件（`<KuavBadge>` / `<KuavKbd>`）在构建前预编译为 C11 `OP_DEFBP` 静态蓝图与 48 字节预编码 `KStyle`（隔离 `32768..65535` 样式命名空间，点击路由精准限定于归属节点集合），与 `@kuaw/vue` 宿主共享同一 25-opcode 二进制批处理缓冲并支持 `O(1)` 终端主题令牌实时热切换（`pnpm run kuav:check` / `pnpm run kuav:sync`）。
 
 ## 单文件跨平台体积
 

@@ -1,7 +1,8 @@
+// 由 @kuaw/kuav-target 的 sync.mjs 生成，不要手改：下次生成会盖掉。
 import {
   allocNodeSpan, computed, createBlueprintHandle, createEffectScope, createStyleTableRuntime,
   effect, f32Bits, inject, kBatch, KUAW_ROOT, listenKuawNode, mountBlueprint,
-  mountConditionalBlock, mountForBlock, provide, releaseNodeSpan, setKuawInputValue,
+  bindAria, bindStates, bindStyle, bindText, liveRoots, mountConditionalBlock, mountForBlock, provide, releaseNodeSpan, setAria, setKuawInputValue,
   shallowRef, syncKuawOverlay, withPropDefaults,
 } from "./runtime.mjs";
 
@@ -23,8 +24,8 @@ __scope.run(() => {
   const __b0 = mountBlueprint(__BP_0, parentId, anchorId);
   __roots.push(__b0);
   __disposers.push(() => { kBatch.op(5, __b0); releaseNodeSpan(__b0, 2); });
-  effect(() => { kBatch.op(2, __b0, __ST_0.variantSid(0, ((props.size === 'medium' ? 1 : 0)) | 0) | 0); });
-  effect(() => { kBatch.text((__b0 + 1), [props.shortcut].join('')); });
+  bindStyle(__b0, () => __ST_0.variantSid(0, ((props.size === 'medium' ? 1 : 0)) | 0) | 0);
+  bindText((__b0 + 1), () => [props.shortcut].join(''));
 });
-return { rootIds: __roots, dispose() { __scope.stop(); for (let i = __disposers.length - 1; i >= 0; i--) __disposers[i](); } };
+return { get rootIds() { return liveRoots(__roots); }, dispose() { __scope.stop(); for (let i = __disposers.length - 1; i >= 0; i--) __disposers[i](); } };
 }

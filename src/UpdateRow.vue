@@ -2,8 +2,7 @@
 // 设置里的“版本与更新”。状态放在 store 里：下载到一半关掉设置窗口，不能把下载也掐了
 import { computed } from 'vue';
 import { Text, View } from '@kuaw/vue';
-import { UiButton } from '@kuaw/ui';
-import { KuavProgress } from './kuav/index.ts';
+import { Progress, UiButton } from '@kuaw/ui';
 import type { NexStore } from './store.ts';
 import { VERSION } from './update.ts';
 
@@ -43,10 +42,11 @@ const next = computed(() => {
       </View>
       <UiButton v-if="next" variant="outline" size="xs" :label="next.label" :disabled="next.busy" @click="next.go" />
     </View>
-    <KuavProgress
+    <Progress
       v-if="up && up.status.value === 'downloading'"
-      :percentage="Math.round(up.progress.value?.percent ?? 0)"
-      status="info"
+      :value="up.progress.value?.percent ?? 0"
+      tone="info"
+      show-value
     />
   </View>
 </template>

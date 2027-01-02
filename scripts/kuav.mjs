@@ -1,208 +1,29 @@
 #!/usr/bin/env node
-// Kex <-> Kuav 零 VDOM 编译与同步桥（基于 Kuav 开放 Target UI Adapter SDK `defineKuavTarget`）：
-// 1. `node scripts/kuav.mjs check`：调用 @kuav/cli 对 kex/kuav/*.vue 执行编译期静态可分析规范检查；
-// 2. `node scripts/kuav.mjs sync`：通过应用端自有插件 `scripts/kuav-target-kuaw/index.mjs`（defineKuavTarget）
-//    将 kex/kuav/*.vue 与 @kuav/ui 纯通用单源组件（NBadge / NKbd / NProgress）编译为 C11 OP_DEFBP 静态蓝图
-//    与 48 字节预编码 KStyle，并内联打包应用端 `scripts/kuav-target-kuaw/runtime.ts` + alien-signals 至 src/kuav/generated/。
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createKuawTargetAdapter } from './kuav-target-kuaw/index.mjs';
-import { PROJECT_ROOT, resolveKuawToolchain } from './kuaw.mjs';
+// 把 kuav/*.vue 和用到的几个 @kuav/ui 组件编成 kuaw 能直接挂的模块，放在 src/kuav/generated/ 并提交，这样出包时不需要 kuav：
+//   node scripts/kuav.mjs check   写法合不合规范，以及产物是不是最新的
+//   node scripts/kuav.mjs sync    重新生成
+// 编译目标在 kuaw 仓库的 packages/kuav-target，各个应用共用那一份，别拷进来。要把 kuaw 和构建过的 kuav 放在旁边，或者用 KUAW_ROOT、KUAV_ROOT 指过去。
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { PROJECT_ROOT, resolveKuawRepo } from './kuaw.mjs';
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const KUAV_SRC_DIR = join(PROJECT_ROOT, 'kuav');
-const GEN_OUT_DIR = join(PROJECT_ROOT, 'src/kuav/generated');
-const LOCAL_KUAW_RUNTIME_ENTRY = join(HERE, 'kuav-target-kuaw/runtime.ts');
-const SELECTED_UI_SLUGS = ['badge', 'kbd', 'progress'];
+const FROM = join(PROJECT_ROOT, 'kuav'), TO = join(PROJECT_ROOT, 'src/kuav/generated'), ui = ['badge', 'kbd']; // 进度条不能加：填充宽度靠动态 style，kuaw 这边还不支持，画出来永远是满的
+const load = f => import(pathToFileURL(f).href);
+const { KUAV, ready, stale, sync } = await load(join(resolveKuawRepo().kuawRoot, 'packages/kuav-target/src/sync.mjs'));
+if (!ready()) { console.error(`找不到构建好的 kuav：${KUAV}。把它放到旁边并跑一次 pnpm build，或者用 KUAV_ROOT 指过去`); process.exit(1); }
 
-export function resolveKuavRoot() {
-  const explicit = process.env.KUAV_ROOT?.trim();
-  if (explicit) {
-    const abs = resolve(explicit);
-    if (existsSync(join(abs, 'packages/cli/dist/index.js'))) return abs;
-    throw new Error(`KUAV_ROOT 未找到已构建的 kuav 工作区：${abs}`);
-  }
-  const sibling = resolve(PROJECT_ROOT, '../kuav');
-  if (existsSync(join(sibling, 'packages/cli/dist/index.js'))) return sibling;
-  throw new Error('未找到 kuav 编译器工作区：请将 kuav 置于 ../kuav 或设置 KUAV_ROOT');
+const cmd = process.argv[2] ?? 'sync';
+if (cmd !== 'check' && cmd !== 'sync') { console.error('用法：node scripts/kuav.mjs [check|sync]'); process.exit(1); }
+const { checkPaths } = await load(join(KUAV, 'packages/cli/dist/index.js')), { formatDiagnostic } = await load(join(KUAV, 'packages/ir/dist/index.js'));
+const r = checkPaths([FROM], { target: 'kuaw' });
+if (!r.ok) {
+  for (const d of r.diagnostics) console.error(formatDiagnostic(d, existsSync(d.span.file) ? readFileSync(d.span.file, 'utf8') : undefined));
+  process.exit(1);
 }
-
-async function loadEsbuild() {
-  const tc = resolveKuawToolchain();
-  const base = tc.mode === 'repo' ? tc.kuawRoot : join(PROJECT_ROOT, 'node_modules');
-  const candidates = [
-    join(base, 'node_modules/esbuild/lib/main.js'),
-    join(PROJECT_ROOT, 'node_modules/esbuild/lib/main.js'),
-    join(resolve(PROJECT_ROOT, '../kuaw'), 'node_modules/esbuild/lib/main.js'),
-  ];
-  for (const c of candidates) {
-    if (existsSync(c)) {
-      const m = await import(pathToFileURL(c).href);
-      return m.default ?? m;
-    }
-  }
-  throw new Error('未找到 esbuild 用于内联打包应用端 kuaw 零 VDOM 运行时');
-}
-
-export async function runKuavCheck() {
-  const kuavRoot = resolveKuavRoot();
-  const { checkPaths } = await import(pathToFileURL(join(kuavRoot, 'packages/cli/dist/index.js')).href);
-  const { formatDiagnostic } = await import(pathToFileURL(join(kuavRoot, 'packages/ir/dist/index.js')).href);
-  const summary = checkPaths([KUAV_SRC_DIR], { target: 'kuaw' });
-  if (!summary.ok) {
-    for (const d of summary.diagnostics) {
-      const src = existsSync(d.span.file) ? readFileSync(d.span.file, 'utf8') : undefined;
-      console.error(formatDiagnostic(d, src));
-    }
-    throw new Error(`kuav check 发现 ${summary.diagnostics.length} 处静态规范错误`);
-  }
-  console.log(`✓ Kex kuav check 静态零 VDOM 门禁通过（${summary.filesChecked} 个 SFC，0 错误）`);
-  return summary;
-}
-
-export async function runKuavSync() {
-  await runKuavCheck();
-  const kuavRoot = resolveKuavRoot();
-  const {
-    buildVirtualProjectWithTarget,
-    defineKuavTarget,
-    indexBlockOperations,
-    substituteInlineProps,
-  } = await import(pathToFileURL(join(kuavRoot, 'packages/ir/dist/index.js')).href);
-  const { extractSetupAstBindings } = await import(
-    pathToFileURL(join(kuavRoot, 'packages/style/dist/index.js')).href
-  );
-  const { compileVueSfc } = await import(
-    pathToFileURL(join(kuavRoot, 'packages/compiler-vue/dist/index.js')).href
-  );
-  const { resolveComponentFile, slugToExportName } = await import(
-    pathToFileURL(join(kuavRoot, 'packages/ui/dist/index.js')).href
-  );
-
-  const kuawTarget = createKuawTargetAdapter({
-    defineKuavTarget,
-    extractSetupAstBindings,
-    indexBlockOperations,
-    substituteInlineProps,
-  });
-
-  mkdirSync(GEN_OUT_DIR, { recursive: true });
-  for (const stale of ['runtime.d.ts', 'index.d.ts']) {
-    rmSync(join(GEN_OUT_DIR, stale), { force: true });
-  }
-
-  // 1. 打包应用端自包含零 VDOM 信号运行时（scripts/kuav-target-kuaw/runtime.ts + alien-signals -> src/kuav/generated/runtime.mjs）
-  const esbuild = await loadEsbuild();
-  await esbuild.build({
-    entryPoints: [LOCAL_KUAW_RUNTIME_ENTRY],
-    bundle: true,
-    minify: false,
-    format: 'esm',
-    target: 'es2023',
-    outfile: join(GEN_OUT_DIR, 'runtime.mjs'),
-    banner: {
-      js: '// Auto-generated by `node scripts/kuav.mjs sync` from scripts/kuav-target-kuaw/runtime.ts + alien-signals.\n',
-    },
-    nodePaths: [join(kuavRoot, 'node_modules')],
-  });
-
-  // 2. 编译 kex/kuav/*.vue 自定义零 VDOM <style scoped> 组件 + 按需选用的 @kuav/ui 纯通用单源组件
-  const irs = [];
-  const localFiles = readdirSync(KUAV_SRC_DIR)
-    .filter(f => f.endsWith('.vue'))
-    .sort();
-
-  for (const f of localFiles) {
-    const abs = join(KUAV_SRC_DIR, f);
-    const res = compileVueSfc(readFileSync(abs, 'utf8'), {
-      filename: abs,
-      target: 'kuaw',
-      compatWechatTags: true,
-    });
-    if (res.diagnostics.some(d => d.severity === 'error')) {
-      throw new Error(`${f} 编译报错：${res.diagnostics.map(d => d.message).join('; ')}`);
-    }
-    irs.push(res.ir);
-  }
-
-  const uiCompRoot = join(kuavRoot, 'packages/ui/components');
-  for (const slug of SELECTED_UI_SLUGS) {
-    const resolved = resolveComponentFile(join(uiCompRoot, slug), { target: 'kuaw' });
-    if (!resolved) throw new Error(`@kuav/ui 中未找到组件 "${slug}"`);
-    const res = compileVueSfc(readFileSync(resolved.filePath, 'utf8'), {
-      filename: resolved.filePath,
-      componentName: slugToExportName(slug),
-      target: 'kuaw',
-      compatWechatTags: true,
-    });
-    if (res.diagnostics.some(d => d.severity === 'error')) {
-      throw new Error(`@kuav/ui/${slug} 编译报错：${res.diagnostics.map(d => d.message).join('; ')}`);
-    }
-    irs.push(res.ir);
-  }
-
-  const projectOut = buildVirtualProjectWithTarget(kuawTarget, irs, {
-    runtimeImport: './runtime.mjs',
-  });
-  for (const file of projectOut.files) {
-    writeFileSync(join(GEN_OUT_DIR, file.relativePath), file.content);
-  }
-
-  writeFileSync(
-    join(GEN_OUT_DIR, 'runtime.d.mts'),
-    [
-      'export interface ExternalKuawBridge {',
-      '  readonly batch: {',
-      '    op(o: number, a: number, b?: number, c?: number): void;',
-      '    text(id: number, s: string, ack: number): void;',
-      '    hint(id: number, s: string): void;',
-      '    words(o: number, a: (number | string)[]): void;',
-      '    commit(): void;',
-      '  };',
-      '  alloc(span?: number): number;',
-      '  release(id: number, span?: number): void;',
-      '  allocBlueprintId(): number;',
-      '}',
-      'export interface KuawRef<T> { value: T; }',
-      'export interface MountedBlock { readonly rootIds: number[]; dispose(): void; }',
-      'export function shallowRef<T>(v: T): KuawRef<T>;',
-      'export function defineKuavTheme(name: string, vars: Readonly<Record<string, string | number>>): void;',
-      'export function setKuavTheme(name: string): void;',
-      'export function connectKuawRuntimeBridge(b: ExternalKuawBridge | null): void;',
-      '',
-    ].join('\n'),
-  );
-
-  writeFileSync(
-    join(GEN_OUT_DIR, 'index.d.mts'),
-    [
-      "import type { MountedBlock } from './runtime.mjs';",
-      'export type KuavMountFn<P = Record<string, unknown>> = (',
-      '  rawProps?: P,',
-      '  parentId?: number,',
-      '  anchorId?: number,',
-      '  slots?: Record<string, unknown>,',
-      ') => MountedBlock;',
-      ...projectOut.emittedComponents.map(
-        m => `export declare const ${m.artifact.exportName}: KuavMountFn;`,
-      ),
-      '',
-    ].join('\n'),
-  );
-
-  console.log(
-    `✓ Kex kuav sync 完成：应用端 defineKuavTarget("kuaw") 生成 ${projectOut.emittedComponents.length} 个零 VDOM C11 蓝图模块 -> ${GEN_OUT_DIR}`,
-  );
-  return projectOut;
-}
-
-if (process.argv[1] && resolve(process.argv[1]) === join(HERE, 'kuav.mjs')) {
-  const sub = process.argv[2] ?? 'sync';
-  if (sub === 'check') await runKuavCheck();
-  else if (sub === 'sync') await runKuavSync();
-  else {
-    console.error('用法：node scripts/kuav.mjs [check|sync]');
-    process.exit(1);
-  }
+if (cmd === 'sync') console.log(`生成 ${(await sync(FROM, TO, { ui })).size} 个文件 -> src/kuav/generated`);
+else {
+  const old = await stale(FROM, TO, { ui });
+  if (old.length) { console.error(`产物不是最新的，跑一次 pnpm kuav:sync 再提交：${old.join('、')}`); process.exit(1); }
+  console.log(`写法合规范（${r.filesChecked} 个文件），产物是最新的`);
 }
