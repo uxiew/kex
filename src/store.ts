@@ -6,7 +6,7 @@ import { computed, reactive, watch } from 'vue';
 import {
   APP_ICON_VARIANTS, basename, clipboard, createStorage, dirname, extname, fs, generateAppIconPngUri,
   getWindowState, joinPath, notify, onAppLifecycle, onTrayEvent, openFileDialog, os, playSoundCue, pty,
-  requestUserAttention, setAppBadge, setAppIcon, setMotionProfile, setWindowAlwaysOnTop, setWindowMinSize,
+  requestUserAttention, setAppBadge, setAppIcon, setInteractionFeedback, setMotionProfile, setWindowAlwaysOnTop, setWindowMinSize,
   setWindowTitle, setWindowTitlebar, shell, showWindow, toggleWindowFullscreen,
   type AgentBlockKind, type AgentState, type AppIconVariantId, type MotionProfile,
   type PtyCursorShape, type PtyPaneMeta, type PtyServerInfo, type SystemSoundCue, type WindowTitlebarStyle,
@@ -115,6 +115,7 @@ export interface NexPersistedPrefs {
   alwaysOnTop: boolean;
   closeToTray: boolean;
   motionProfile: MotionProfile;
+  interactionFeedback: boolean;
   titlebarStyle: WindowTitlebarStyle;
   paneStyle: PaneStyle;
   diffViewMode: DiffViewMode;
@@ -180,6 +181,7 @@ const DEFAULT_PREFS: NexPersistedPrefs = {
   alwaysOnTop: false,
   closeToTray: true,
   motionProfile: 'snappy',
+  interactionFeedback: true,
   titlebarStyle: os.platform() === 'macos' ? 'hiddenInset' : 'default',
   paneStyle: 'compact',
   diffViewMode: 'unified',
@@ -269,6 +271,7 @@ export function createNexStore() {
     ...saved,
     paneStyle: saved.paneStyle === 'comfortable' ? 'comfortable' : 'compact',
     diffViewMode: saved.diffViewMode === 'split' ? 'split' : 'unified',
+    interactionFeedback: typeof saved.interactionFeedback === 'boolean' ? saved.interactionFeedback : true,
     cursorShape: (saved.cursorShape === 'block' || saved.cursorShape === 'bar' || saved.cursorShape === 'underline') ? saved.cursorShape : 'auto',
     cursorBlink: typeof saved.cursorBlink === 'boolean' ? saved.cursorBlink : true,
     cursorGlide: typeof saved.cursorGlide === 'boolean' ? saved.cursorGlide : true,
@@ -375,14 +378,15 @@ export function createNexStore() {
     const id = activePaneId.value;
     if (id > 0) return state.panes[id]?.cwd || seededCwds.get(id) || fallbackLaunchCwd();
     if (id < 0) {
+      const pending = pendingSeeds.get(id);
+      if (pending?.cwd) return pending.cwd;
       const pv = state.previews[id];
       if (pv) return pv.mode === 'diff' ? pv.target : dirname(pv.target);
     }
     const win = activeWindow.value;
     if (win) {
-      const firstPty = collectPaneIds(win.root).find(p => p > 0);
-      if (firstPty) {
-        const hit = state.panes[firstPty]?.cwd || seededCwds.get(firstPty);
+      for (const p of collectPaneIds(win.root)) {
+        const hit = p > 0 ? (state.panes[p]?.cwd || seededCwds.get(p)) : pendingSeeds.get(p)?.cwd;
         if (hit) return hit;
       }
     }
@@ -418,6 +422,13 @@ export function createNexStore() {
     savePrefs();
   }
 
+  function setInteraction(enabled: boolean): void {
+    const next = Boolean(enabled);
+    state.prefs.interactionFeedback = next;
+    setInteractionFeedback(next);
+    savePrefs();
+  }
+
   async function setTitlebar(style: WindowTitlebarStyle): Promise<void> {
     state.prefs.titlebarStyle = style;
     savePrefs();
@@ -443,8 +454,42 @@ export function createNexStore() {
 
   // ---------- 三级会话与分屏拓扑持久化 ----------
   let topoTimer: ReturnType<typeof setTimeout> | undefined;
+  const pendingSeeds = new Map<number, LayoutLeafSeed>();
+  let pendingSeedSeq = -1_000_000;
+  let syncSplitSeq = 1;
+
+  function materializeBlueprintSync(
+    bp: LayoutBlueprint,
+    allocLeaf: (seed: LayoutLeafSeed) => number,
+  ): LayoutNode {
+    if (bp.kind === 'leaf') return makeLeaf(allocLeaf(bp));
+    return {
+      kind: 'split',
+      id: `sp-boot-${syncSplitSeq++}`,
+      direction: bp.direction === 'vertical' ? 'vertical' : 'horizontal',
+      ratio: Math.min(0.85, Math.max(0.15, Number(bp.ratio) || 0.5)),
+      first: materializeBlueprintSync(bp.first, allocLeaf),
+      second: materializeBlueprintSync(bp.second, allocLeaf),
+    };
+  }
+
+  function replaceLeafId(node: LayoutNode, oldId: number, newId: number): LayoutNode {
+    if (node.kind === 'leaf') return node.paneId === oldId ? makeLeaf(newId) : node;
+    const first = replaceLeafId(node.first, oldId, newId);
+    const second = replaceLeafId(node.second, oldId, newId);
+    return (first === node.first && second === node.second) ? node : { ...node, first, second };
+  }
 
   function snapshotLeafSeed(pid: number, fallbackTitle: string): Omit<LayoutLeafSeed, 'kind'> {
+    const pending = pendingSeeds.get(pid);
+    if (pending) {
+      return {
+        cwd: pending.cwd || fallbackLaunchCwd(),
+        title: pending.title || fallbackTitle,
+        ...(pending.run?.length ? { run: [...pending.run] } : {}),
+        ...(pending.preview ? { preview: pending.preview } : {}),
+      };
+    }
     if (pid < 0) {
       const pv = state.previews[pid];
       if (pv) {
@@ -1225,8 +1270,11 @@ export function createNexStore() {
         activeWindowId: wid,
         createdAt: Date.now(),
       };
+      seededCwds.set(meta.id, meta.cwd || defaultCwd);
+      if (opts?.name) seededTitles.set(meta.id, opts.name);
       state.sessions.push(sess);
       state.activeSessionId = sess.id;
+      saveTopologyNow();
       await refreshPanes();
       saveTopologyNow();
       return sess;
@@ -1237,14 +1285,34 @@ export function createNexStore() {
   }
 
   async function createWindow(opts?: { sessionId?: string; name?: string; cwd?: string; cmd?: string; focus?: boolean }): Promise<NexWindow | null> {
+    if (!state.ready && topoBootPromise) await topoBootPromise;
     const sess = (opts?.sessionId ? state.sessions.find(s => s.id === opts.sessionId) : undefined) ?? sessionOfPane(activePaneId.value) ?? activeSession.value;
     if (!sess) {
+      await serverReadyPromise;
       const created = await createSession({ name: opts?.name, cwd: opts?.cwd, cmd: opts?.cmd });
       return created?.windows[0] ?? null;
     }
+    const wid = `win-${windowSeq++}`;
+    const defaultCwd = opts?.cwd ?? activeWorkingDirectory();
+    const seedId = pendingSeedSeq--;
+    pendingSeeds.set(seedId, { kind: 'leaf', cwd: defaultCwd, title: opts?.name });
+    const win: NexWindow = {
+      id: wid,
+      name: opts?.name || basename(defaultCwd) || `窗口 ${sess.windows.length + 1}`,
+      root: makeLeaf(seedId),
+      activePaneId: seedId,
+      zoomedPaneId: null,
+      createdAt: Date.now(),
+    };
+    sess.windows.push(win);
+    if (opts?.focus !== false) {
+      state.activeSessionId = sess.id;
+      sess.activeWindowId = wid;
+      if (state.frontId) raise();
+    }
+    saveTopologyNow();
     try {
-      const wid = `win-${windowSeq++}`;
-      const defaultCwd = opts?.cwd ?? activeWorkingDirectory();
+      await serverReadyPromise;
       const meta = await pty.spawn({
         cols: 100,
         rows: 30,
@@ -1256,24 +1324,28 @@ export function createNexStore() {
         windowId: wid,
         title: opts?.name,
       });
-      const win: NexWindow = {
-        id: wid,
-        name: opts?.name || basename(meta.cwd) || `窗口 ${sess.windows.length + 1}`,
-        root: makeLeaf(meta.id),
-        activePaneId: meta.id,
-        zoomedPaneId: null,
-        createdAt: Date.now(),
-      };
-      sess.windows.push(win);
-      if (opts?.focus !== false) {
-        state.activeSessionId = sess.id;
-        sess.activeWindowId = wid;
-        if (state.frontId) raise();
+      if (!pendingSeeds.delete(seedId)) {
+        void pty.close(meta.id).catch(() => {});
+        return win;
       }
+      seededCwds.set(meta.id, meta.cwd || defaultCwd);
+      if (opts?.name) seededTitles.set(meta.id, opts.name);
+      if (!opts?.name && basename(meta.cwd)) win.name = basename(meta.cwd);
+      win.root = replaceLeafId(win.root, seedId, meta.id);
+      if (win.floatingPanes?.length) {
+        win.floatingPanes = win.floatingPanes.map(fp => (fp.paneId === seedId ? { ...fp, paneId: meta.id } : fp));
+      }
+      if (win.activePaneId === seedId) win.activePaneId = meta.id;
+      if (win.zoomedPaneId === seedId) win.zoomedPaneId = meta.id;
+      saveTopologyNow();
       await refreshPanes();
       saveTopologyNow();
       return win;
     } catch (e) {
+      if (pendingSeeds.delete(seedId)) {
+        detachPaneFromTree(seedId);
+        saveTopologyNow();
+      }
       toast.error('新建窗口标签失败', (e as Error).message);
       return null;
     }
@@ -1327,6 +1399,7 @@ export function createNexStore() {
   }
 
   async function reopenClosedWindow(): Promise<NexWindow | null> {
+    if (!state.ready && topoBootPromise) await topoBootPromise;
     const rec = closedWindows.pop();
     state.closedWindowsCount = closedWindows.length;
     if (!rec) {
@@ -1385,6 +1458,7 @@ export function createNexStore() {
     sess.windows.push(win);
     state.activeSessionId = sess.id;
     sess.activeWindowId = wid;
+    saveTopologyNow();
     await refreshPanes();
     saveTopologyNow();
     toast.info(`已恢复标签「${win.name}」`);
@@ -1395,6 +1469,7 @@ export function createNexStore() {
     directionOrSide: SplitDirection | SplitSide,
     opts?: { cmd?: string; title?: string; cwd?: string; focus?: boolean },
   ): Promise<number> {
+    if (!state.ready && topoBootPromise) await topoBootPromise;
     const win = activeWindow.value;
     const sess = sessionOfPane(activePaneId.value);
     if (!sess || !win) {
@@ -1409,17 +1484,20 @@ export function createNexStore() {
     const isHoriz = side === 'left' || side === 'right';
     const baseSnap = win.activePaneId > 0 ? state.panes[win.activePaneId] : undefined;
     try {
+      const defaultCwd = opts?.cwd ?? baseSnap?.cwd ?? activeWorkingDirectory();
       const meta = await pty.spawn({
         cols: Math.max(24, Math.floor((baseSnap?.cols ?? 100) / (isHoriz ? 2 : 1))),
         rows: Math.max(8, Math.floor((baseSnap?.rows ?? 30) / (!isHoriz ? 2 : 1))),
         scrollback: state.prefs.scrollback,
-        cwd: opts?.cwd ?? baseSnap?.cwd ?? activeWorkingDirectory(),
+        cwd: defaultCwd,
         shell: state.prefs.defaultShell || undefined,
         cmd: opts?.cmd,
         sessionId: sess.id,
         windowId: win.id,
         title: opts?.title,
       });
+      seededCwds.set(meta.id, meta.cwd || defaultCwd);
+      if (opts?.title) seededTitles.set(meta.id, opts.title);
       const shouldFocus = opts?.focus !== false;
       if (shouldFocus) win.zoomedPaneId = null;
       if (hasPaneId(win.root, win.activePaneId)) {
@@ -1428,6 +1506,7 @@ export function createNexStore() {
         win.root = graftSubtree(win.root, makeLeaf(meta.id), side);
       }
       if (shouldFocus) win.activePaneId = meta.id;
+      saveTopologyNow();
       await refreshPanes();
       saveTopologyNow();
       return meta.id;
@@ -1439,6 +1518,7 @@ export function createNexStore() {
 
   function detachPaneFromTree(paneId: number): void {
     const owner = findPaneOwner(paneId);
+    pendingSeeds.delete(paneId);
     if (paneId < 0) delete state.previews[paneId];
     else {
       delete state.panes[paneId];
@@ -1555,6 +1635,7 @@ export function createNexStore() {
     const ids = collectSessionPaneIds(sess);
     await Promise.all(ids.filter(id => id > 0).map(id => pty.close(id).catch(() => {})));
     for (const id of ids) {
+      pendingSeeds.delete(id);
       if (id < 0) delete state.previews[id];
       else {
         delete state.panes[id];
@@ -2286,77 +2367,95 @@ export function createNexStore() {
     }
   }
 
-  async function restoreSavedTopology(topo: PersistedTopology): Promise<boolean> {
-    if (!Array.isArray(topo.sessions) || topo.sessions.length === 0) return false;
+  interface PendingHydrationItem {
+    sid: string;
+    wid: string;
+    win: NexWindow;
+    seedId: number;
+    leaf: LayoutLeafSeed;
+  }
+
+  function prepareSavedTopologySync(topo: PersistedTopology): PendingHydrationItem[] | null {
+    if (!Array.isArray(topo.sessions) || topo.sessions.length === 0) return null;
+    const queue: PendingHydrationItem[] = [];
     const restoredSessions: NexSession[] = [];
-    for (const sSeed of topo.sessions) {
-      if (!Array.isArray(sSeed.windows) || sSeed.windows.length === 0) continue;
+    for (let sOrd = 0; sOrd < topo.sessions.length; sOrd++) {
+      const sSeed = topo.sessions[sOrd];
+      if (!sSeed || !Array.isArray(sSeed.windows) || sSeed.windows.length === 0) continue;
       const sid = `sess-${sessionSeq++}`;
       const restoredWindows: NexWindow[] = [];
-      for (const wSeed of sSeed.windows) {
+      for (let wOrd = 0; wOrd < sSeed.windows.length; wOrd++) {
+        const wSeed = sSeed.windows[wOrd];
         if (!wSeed?.tree) continue;
         const wid = `win-${windowSeq++}`;
         let firstPaneId = 0;
+        const winItems: Array<{ seedId: number; leaf: LayoutLeafSeed }> = [];
         let root: LayoutNode;
         try {
-          root = await hydrateLayoutBlueprint(wSeed.tree, async leaf => {
-            const id = await hydrateSeedLeaf(leaf, sid, wid);
-            if (!firstPaneId) firstPaneId = id;
-            return id;
+          root = materializeBlueprintSync(wSeed.tree, leaf => {
+            const seedId = pendingSeedSeq--;
+            pendingSeeds.set(seedId, leaf);
+            winItems.push({ seedId, leaf });
+            if (!firstPaneId) firstPaneId = seedId;
+            return seedId;
           });
         } catch {
+          for (const it of winItems) pendingSeeds.delete(it.seedId);
           continue;
         }
         const floatingPanes: FloatingPaneSpec[] = [];
         if (Array.isArray(wSeed.floating)) {
           for (const fsSeed of wSeed.floating) {
             if (!fsSeed?.leaf) continue;
-            try {
-              const fid = await hydrateSeedLeaf(fsSeed.leaf, sid, wid);
-              if (fid) {
-                floatingPanes.push({
-                  paneId: fid,
-                  x: Number(fsSeed.x) || 24,
-                  y: Number(fsSeed.y) || 34,
-                  width: Math.max(240, Number(fsSeed.width) || 460),
-                  height: Math.max(160, Number(fsSeed.height) || 320),
-                  minimized: Boolean(fsSeed.minimized),
-                });
-              }
-            } catch {}
+            const seedId = pendingSeedSeq--;
+            pendingSeeds.set(seedId, fsSeed.leaf);
+            winItems.push({ seedId, leaf: fsSeed.leaf });
+            floatingPanes.push({
+              paneId: seedId,
+              x: Number(fsSeed.x) || 24,
+              y: Number(fsSeed.y) || 34,
+              width: Math.max(240, Number(fsSeed.width) || 460),
+              height: Math.max(160, Number(fsSeed.height) || 320),
+              minimized: Boolean(fsSeed.minimized),
+            });
           }
         }
-        if (firstPaneId) {
-          restoredWindows.push({
-            id: wid,
-            name: wSeed.name || `窗口 ${restoredWindows.length + 1}`,
-            root,
-            ...(floatingPanes.length ? { floatingPanes } : {}),
-            activePaneId: firstPaneId,
-            zoomedPaneId: null,
-            muted: Boolean(wSeed.muted),
-            away: wSeed.away,
-            createdAt: Date.now(),
-          });
+        if (!firstPaneId) {
+          for (const it of winItems) pendingSeeds.delete(it.seedId);
+          continue;
+        }
+        const win: NexWindow = {
+          id: wid,
+          name: wSeed.name || `窗口 ${wOrd + 1}`,
+          root,
+          ...(floatingPanes.length ? { floatingPanes } : {}),
+          activePaneId: firstPaneId,
+          zoomedPaneId: null,
+          muted: Boolean(wSeed.muted),
+          away: wSeed.away,
+          createdAt: Date.now(),
+        };
+        restoredWindows.push(win);
+        for (const it of winItems) {
+          queue.push({ sid, wid, win, seedId: it.seedId, leaf: it.leaf });
         }
       }
-      if (restoredWindows.length > 0) {
-        const winIdx = Math.min(restoredWindows.length - 1, Math.max(0, sSeed.activeWindowIndex || 0));
-        restoredSessions.push({
-          id: sid,
-          name: sSeed.name || `会话 ${restoredSessions.length + 1}`,
-          windows: restoredWindows,
-          activeWindowId: restoredWindows[winIdx]!.id,
-          createdAt: Date.now(),
-        });
-      }
+      if (restoredWindows.length === 0) continue;
+      const winIdx = Math.min(restoredWindows.length - 1, Math.max(0, sSeed.activeWindowIndex || 0));
+      restoredSessions.push({
+        id: sid,
+        name: sSeed.name || `会话 ${sOrd + 1}`,
+        windows: restoredWindows,
+        activeWindowId: restoredWindows[winIdx]!.id,
+        createdAt: Date.now(),
+      });
     }
-    if (restoredSessions.length === 0) return false;
+    if (restoredSessions.length === 0) return null;
     state.sessions.push(...restoredSessions);
     const sessIdx = Math.min(restoredSessions.length - 1, Math.max(0, topo.activeSessionIndex || 0));
     state.activeSessionId = restoredSessions[sessIdx]!.id;
-    await refreshPanes();
-    return true;
+    state.ready = true;
+    return queue;
   }
 
   function shortcutFor(id: string): string {
@@ -2459,10 +2558,15 @@ export function createNexStore() {
 
   // ---------- 挂载底层 PTY / rex / kex CLI 实时事件 ----------
   const stops: (() => void)[] = [];
+  let topoBootPromise: Promise<void> | null = null;
+  let serverReadyPromise: Promise<void> = Promise.resolve();
 
   async function boot(): Promise<void> {
+    let markTopoBooted!: () => void;
+    topoBootPromise = new Promise<void>(resolve => { markTopoBooted = resolve; });
     applyNexTheme(currentThemeObj.value);
     setMotionProfile(state.prefs.motionProfile);
+    setInteractionFeedback(state.prefs.interactionFeedback);
     void setWindowMinSize(760, 480);
     void setWindowTitlebar(state.prefs.titlebarStyle, { height: 42, trafficLightX: 14 });
     void getWindowState().then(ws => { state.isFullscreen = Boolean(ws?.fullscreen); }).catch(() => {});
@@ -2473,28 +2577,35 @@ export function createNexStore() {
       void setWindowAlwaysOnTop(true);
     }
     sweepClipboardCache();
+    stops.push(
+      onAppLifecycle(ev => {
+        if (ev.state === 'inactive' || ev.state === 'background') {
+          saveTopologyNow();
+        }
+      }),
+      onTrayEvent(ev => {
+        if (ev.action === 'close-hidden') {
+          saveTopologyNow();
+        }
+      }),
+    );
+    const savedTopo = state.prefs.restoreSessions ? storage.get<PersistedTopology>('topology') : undefined;
+    const hydrationQueue = savedTopo ? prepareSavedTopologySync(savedTopo) : null;
+    if (hydrationQueue) markTopoBooted();
     try {
       try {
         state.ptyBackend = pty.info().backend;
       } catch {}
+      const srvTask = pty.ensureServer();
+      serverReadyPromise = srvTask.then(() => {}, () => {});
       try {
-        const srv: PtyServerInfo = await pty.ensureServer();
+        const srv: PtyServerInfo = await srvTask;
         state.serverPort = srv.port;
         state.nexHome = srv.nexHome;
         state.cliBin = srv.cliBin;
       } catch {}
 
       stops.push(
-        onAppLifecycle(ev => {
-          if (ev.state === 'inactive' || ev.state === 'background') {
-            saveTopologyNow();
-          }
-        }),
-        onTrayEvent(ev => {
-          if (ev.action === 'close-hidden') {
-            saveTopologyNow();
-          }
-        }),
         pty.on('meta', ({ paneId }) => {
           if (helperPanes.has(paneId)) return;
           void refreshPanes();
@@ -2670,15 +2781,54 @@ export function createNexStore() {
         }),
       );
 
-      const savedTopo = state.prefs.restoreSessions ? storage.get<PersistedTopology>('topology') : undefined;
-      const restored = savedTopo ? await restoreSavedTopology(savedTopo) : false;
-      if (!restored) {
+      if (hydrationQueue) {
+        for (const item of hydrationQueue) {
+          if (!pendingSeeds.has(item.seedId)) continue;
+          let realId = 0;
+          try {
+            realId = await hydrateSeedLeaf(item.leaf, item.sid, item.wid);
+          } catch {
+            realId = 0;
+          }
+          if (!pendingSeeds.delete(item.seedId)) {
+            if (realId > 0) {
+              forgetResume(realId);
+              void pty.close(realId).catch(() => {});
+            } else if (realId < 0) {
+              delete state.previews[realId];
+            }
+            continue;
+          }
+          if (!realId) {
+            detachPaneFromTree(item.seedId);
+            continue;
+          }
+          item.win.root = replaceLeafId(item.win.root, item.seedId, realId);
+          if (item.win.floatingPanes?.length) {
+            item.win.floatingPanes = item.win.floatingPanes.map(fp =>
+              fp.paneId === item.seedId ? { ...fp, paneId: realId } : fp,
+            );
+          }
+          if (item.win.activePaneId === item.seedId) item.win.activePaneId = realId;
+          if (item.win.zoomedPaneId === item.seedId) item.win.zoomedPaneId = realId;
+        }
+        if (state.sessions.length === 0) {
+          await createSession({ name: 'workspace' });
+        }
+        saveTopologyNow();
+        await refreshPanes();
+        saveTopologyNow();
+      } else {
         await createSession({ name: 'workspace' });
+        state.ready = true;
+        saveTopologyNow();
+        markTopoBooted();
       }
-      state.ready = true;
-      saveTopologyNow();
     } catch (e) {
       state.bootError = (e as Error).message;
+      markTopoBooted();
+    } finally {
+      topoBootPromise = null;
     }
   }
 
@@ -2739,6 +2889,7 @@ export function createNexStore() {
     syncDockBadge,
     triggerCue,
     setMotion,
+    setInteraction,
     setTitlebar,
     selectAppIcon,
     toggleFullscreen,

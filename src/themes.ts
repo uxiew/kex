@@ -221,6 +221,7 @@ export function applyNexTheme(theme: NexTheme): void {
   const key = `nex:${theme.id}`;
   const chromeBg = theme.dark ? theme.surface : '#eceef2';
   const tabTrack = theme.dark ? shiftLum(theme.surface, 13) : '#dde1e8';
+  const tabHover = theme.dark ? shiftLum(tabTrack, 11) : '#cfd5df';
   const tabActive = theme.dark ? shiftLum(theme.panel, 12) : '#ffffff';
   const tabActiveLine = theme.dark ? shiftLum(theme.line, 8) : '#d5dae2';
   defineTheme(key, {
@@ -237,6 +238,7 @@ export function applyNexTheme(theme: NexTheme): void {
     termBg: theme.background,
     chromeBg,
     tabTrack,
+    tabHover,
     tabActive,
     tabActiveLine,
   });

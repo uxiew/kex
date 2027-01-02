@@ -43,6 +43,8 @@ export const PreviewPane = defineComponent({
   setup(p) {
     const toast = useToast();
     const filterQuery = shallowRef('');
+    const titleHover = shallowRef(false);
+    const titleDragging = shallowRef(false);
     let watchTimer: ReturnType<typeof setInterval> | undefined;
 
     const meta = computed(() => p.store.state.previews[p.paneId]);
@@ -157,7 +159,9 @@ export const PreviewPane = defineComponent({
       if (!m) return <View class="col grow bg-surface" />;
 
       const baseDir = m.mode === 'diff' ? m.target : dirname(m.target);
-      const canDragPane = (p.split || p.floating) && !p.zoomed && Boolean(p.onHeaderDrag);
+      const canDragPane = !p.zoomed && Boolean(p.onHeaderDrag);
+      const interactOn = p.store.state.prefs.interactionFeedback;
+      const showDragCue = canDragPane && interactOn && (titleHover.value || titleDragging.value);
       const showMultiControls = p.split || p.floating || p.zoomed;
 
       return (
@@ -167,20 +171,31 @@ export const PreviewPane = defineComponent({
             class={`relative col grow rounded-8 bg-surface ${p.floating ? 'border-1 border-line shadow-lg' : 'border-1 border-line'}`}
             onClick={activate}
           >
-            {/* 顶部紧凑预览工具栏（分屏或悬浮态下按住标题区即可跨窗格拖拽停靠或上拖变标签页） */}
-            <View class="row items-center justify-between gap-8 px-10 h-32 rounded-t-7 bg-panel border-b border-line">
+            {/* 顶部紧凑预览工具栏（按住左侧紧凑标题胶囊 [✥ + 标题] 即可跨窗格拖拽停靠或上拖变标签页） */}
+            <View class="row items-center justify-between gap-8 pl-4 pr-10 h-32 rounded-t-7 bg-panel border-b border-line">
               <View
-                draggable={canDragPane}
-                onDrag={canDragPane ? (e: DragEvent) => p.onHeaderDrag?.(p.paneId, e) : undefined}
                 class="row items-center gap-6 grow"
                 style={{ width: 0 }}
               >
-                <UiIcon
-                  name={kind.value === 'diff' ? 'gitBranch' : kind.value === 'markdown' ? 'file' : 'fileCode'}
-                  size={13}
-                  class="text-accent"
-                />
-                <Text class="text-12 bold text-text ellipsis max-w-200">{m.title}</Text>
+                <View
+                  draggable={canDragPane}
+                  onMouseenter={() => { titleHover.value = true; }}
+                  onMouseleave={() => { titleHover.value = false; }}
+                  onDrag={canDragPane ? (e: DragEvent) => {
+                    if (e.phase === 0) titleDragging.value = true;
+                    else if (e.phase === 2 || e.phase === 3) titleDragging.value = false;
+                    p.onHeaderDrag?.(p.paneId, e);
+                  } : undefined}
+                  hoverClass={canDragPane && interactOn ? 'bg-tabHover' : undefined}
+                  class={`row items-center gap-5 px-8 h-22 rounded-11 ${titleDragging.value && interactOn ? 'bg-tabHover' : ''}`}
+                >
+                  <UiIcon
+                    name={showDragCue ? 'move' : kind.value === 'diff' ? 'gitBranch' : kind.value === 'markdown' ? 'file' : 'fileCode'}
+                    size={showDragCue ? 12 : 13}
+                    class={showDragCue ? 'text-text' : 'text-accent'}
+                  />
+                  <Text class="text-12 bold text-text ellipsis max-w-200">{m.title}</Text>
+                </View>
                 <Badge
                   tone={kind.value === 'diff' ? 'warning' : 'accent'}
                   mono

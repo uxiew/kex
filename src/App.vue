@@ -33,6 +33,7 @@ const vp = useViewport();
 const store = createNexStore();
 const tabDropOver = shallowRef(false);
 const tabDragging = shallowRef(false);
+const hoveredTabId = shallowRef('');
 const panePromotingToTab = shallowRef(false);
 const externalTabPointer = shallowRef<{ readonly x: number; readonly y: number; readonly sourceWinId: string } | null>(null);
 const mainAreaCompRef = ref<MainAreaHandle | null>(null);
@@ -80,6 +81,7 @@ watch(
 function onTabItemDrag(win: NexWindow, e: DragEvent): void {
   if (e.phase === 0) {
     tabDragging.value = true;
+    hoveredTabId.value = '';
     externalTabPointer.value = null;
     refreshMainAreaRect();
     return;
@@ -546,6 +548,17 @@ const commandItems = computed<CommandItem[]>(() => {
       },
     },
     {
+      id: 'cmd.interactionFeedback',
+      group: '工作台',
+      label: `Toggle Interaction Feedback: ${store.state.prefs.interactionFeedback ? '关闭' : '开启'}默认悬停胶囊与拖拽抓手反馈`,
+      icon: 'move',
+      badge: store.state.prefs.interactionFeedback ? 'On' : 'Off',
+      keywords: ['hover', 'cursor', 'grab', 'interaction', 'feedback', 'pill'],
+      onSelect: () => {
+        store.setInteraction(!store.state.prefs.interactionFeedback);
+      },
+    },
+    {
       id: 'cmd.cursorGlide',
       group: '工作台',
       label: `Toggle Cursor Spring Glide: ${store.state.prefs.cursorGlide ? '关闭' : '开启'}终端光标 120Hz 临界阻尼弹簧滑行`,
@@ -920,7 +933,8 @@ function tabPaneCount(win: NexWindow): number {
 function detectPaneAgentKind(paneId: number): TabAppKind {
   if (paneId < 0) {
     const pv = store.state.previews[paneId];
-    return pv?.mode === 'diff' ? 'diff' : 'doc';
+    if (!pv) return 'terminal';
+    return pv.mode === 'diff' ? 'diff' : 'doc';
   }
   const snap = store.state.panes[paneId];
   if (!snap) return 'terminal';
@@ -1065,7 +1079,9 @@ function tabFirstPort(win: NexWindow): number {
                         : ''
                     }`"
                     :style="{ width: tabItemWidth }"
-                    :hover-class="win.id === store.mainTab.value?.id ? undefined : 'text-text'"
+                    :hover-class="win.id === store.mainTab.value?.id || !store.state.prefs.interactionFeedback ? undefined : 'bg-tabHover'"
+                    @mouseenter="hoveredTabId = win.id"
+                    @mouseleave="() => { if (hoveredTabId === win.id) hoveredTabId = ''; }"
                     @click="store.focusWindow(win.id)"
                   >
                     <TabAppIcon
@@ -1077,7 +1093,9 @@ function tabFirstPort(win: NexWindow): number {
                     <UiIcon v-if="win.muted" name="bellOff" :size="11" class="text-muted" />
                     <Text
                       :class="`grow text-13 ${
-                        win.id === store.mainTab.value?.id ? 'text-text' : 'text-muted'
+                        win.id === store.mainTab.value?.id || (store.state.prefs.interactionFeedback && hoveredTabId === win.id)
+                          ? 'text-text'
+                          : 'text-muted'
                       } ellipsis`"
                     >
                       {{ tabDisplayLabel(win) }}
@@ -1089,16 +1107,18 @@ function tabFirstPort(win: NexWindow): number {
                       mono
                       :label="`:${tabFirstPort(win)}`"
                     />
-                    <View
-                      v-if="activeWindows.length > 1 && win.id === store.mainTab.value?.id"
-                      role="button"
-                      :aria-label="`关闭标签 ${win.name}`"
-                      class="row items-center justify-center w-16 h-16 rounded-8"
-                      hover-class="bg-tabTrack"
-                      active-class="bg-dangerBg"
-                      @click="(e) => { e.stopPropagation(); void store.requestCloseWindow(win.id, 'ui'); }"
-                    >
-                      <UiIcon name="close" :size="10" class="text-muted" />
+                    <View v-if="activeWindows.length > 1" class="row items-center justify-center w-16 h-16">
+                      <View
+                        v-if="win.id === store.mainTab.value?.id || (store.state.prefs.interactionFeedback && hoveredTabId === win.id)"
+                        role="button"
+                        :aria-label="`关闭标签 ${win.name}`"
+                        class="row items-center justify-center w-16 h-16 rounded-8"
+                        hover-class="bg-tabTrack"
+                        active-class="bg-dangerBg"
+                        @click="(e) => { e.stopPropagation(); void store.requestCloseWindow(win.id, 'ui'); }"
+                      >
+                        <UiIcon name="close" :size="10" :class="hoveredTabId === win.id ? 'text-text' : 'text-muted'" />
+                      </View>
                     </View>
                   </View>
                 </ContextMenu>

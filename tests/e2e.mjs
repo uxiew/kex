@@ -448,7 +448,7 @@ await buildHost();
     uiDiag.some(s => s.includes('Ctrl+B I'));
   const v05Ok = livePort > 0 && portsQuiet.includes(String(livePort)) && skillsInstalledOk &&
     kuavDiagOk &&
-    uiDiag.some(s => s.includes('v0.8.3')) &&
+    uiDiag.some(s => s.includes('v0.8.4')) &&
     uiDiag.some(s => s.includes('95ms 弹簧跟随')) &&
     uiDiag.some(s => s.includes('Split（双栏并排 + 词级 LCS）')) &&
     uiDiag.some(s => s.includes('Comfortable')) &&
@@ -519,7 +519,7 @@ await buildHost();
   await h3.quit();
 
   assertGate(
-    'Kex v0.8.3 高频工作流、120Hz 零重排复合 FLIP 动效、画中画悬浮窗格 (PiP)、低内存驻留与实时端口诊断（ASan + UBSan）全通过',
+    'Kex v0.8.4 高频工作流、120Hz 零重排复合 FLIP 动效、画中画悬浮窗格 (PiP)、低内存驻留与实时端口诊断（ASan + UBSan）全通过',
     skillOut.includes('kex-terminal-orchestration') &&
       renamedOk && survivedFirstClose && warnShown && closedOnSecond && reopenedOk && focusAfterJump && previewOk && dockTabOk && v05Ok && settingsTabsOk &&
       dump3.rejects === 0 && h3.err === '',

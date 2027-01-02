@@ -2,7 +2,7 @@
 // - 对标 Superlogical Rex 1:1 圆角卡片窗格与内联微型动作栏（向右分屏 / 向下分屏 / 画中画悬浮 PiP / 最大化缩放 / 关闭），
 //   支持 Compact（无分割线沉浸内联顶栏）与 Comfortable（带分支、耗时、端口状态条）双形态；
 // - 支持按住窗格标题栏跨分屏五向磁吸停靠、外边缘跨列切分、画中画自由拖拽/右下角缩放以及向上拖入顶部胶囊栏变身为独立标签页。
-import { computed, defineComponent, nextTick, onMounted, ref, shallowRef, watch, type PropType } from 'vue';
+import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type PropType } from 'vue';
 import { basename, pty, type PtyTheme } from '@kuaw/native';
 import { Terminal, Text, View, type DragEvent, type TerminalHandle } from '@kuaw/vue';
 import { ContextMenu, Progress, Tag, UiIcon, type UiMenuItem } from '@kuaw/ui';
@@ -26,6 +26,9 @@ export const TerminalPane = defineComponent({
   setup(p) {
     const term = ref<TerminalHandle | null>(null);
     const dropOver = shallowRef(false);
+    const titleHover = shallowRef(false);
+    const titleDragging = shallowRef(false);
+    let focusTimer: ReturnType<typeof setTimeout> | undefined;
     const st = p.store.state;
     const theme = computed<PtyTheme>(() => {
       const t = p.store.currentThemeObj.value;
@@ -36,14 +39,44 @@ export const TerminalPane = defineComponent({
       st.commandOpen || st.switcherOpen || st.settingsOpen || st.diagnosticsOpen ||
       Boolean(st.renameTarget) || Boolean(st.pasteReview) || Boolean(st.closeConfirm)
     ));
-    const take = () => {
+    const take = (delayMs = 0) => {
+      if (focusTimer) {
+        clearTimeout(focusTimer);
+        focusTimer = undefined;
+      }
       if (active.value && !covered.value && !p.minimized) {
-        void nextTick(() => term.value?.focus());
+        if (delayMs > 0) {
+          focusTimer = setTimeout(() => {
+            focusTimer = undefined;
+            if (active.value && !covered.value && !p.minimized && !st.findOpen) term.value?.focus();
+          }, delayMs);
+        } else {
+          void nextTick(() => term.value?.focus());
+        }
       }
     };
-    onMounted(take);
-    watch([active, covered, () => p.minimized], take);
-    watch(() => st.findOpen, open => { if (!open) take(); });
+    onMounted(() => take(0));
+    onBeforeUnmount(() => {
+      if (focusTimer) clearTimeout(focusTimer);
+    });
+    watch(
+      [active, covered, () => p.minimized, () => st.settingsOpen] as const,
+      ([, nowCovered, , nowSettings], oldVal) => {
+        // 仅在关闭大型设置弹窗时延后 115ms 恢复终端焦点，避开弹窗 105ms 离场动画；其余浮层（命令面板/查找栏）保持即时焦点切换
+        const fromSettingsClose = Boolean(oldVal && oldVal[3] && !nowSettings && !nowCovered);
+        take(fromSettingsClose ? 115 : 0);
+      },
+    );
+    watch(() => st.findOpen, open => {
+      if (open) {
+        if (focusTimer) {
+          clearTimeout(focusTimer);
+          focusTimer = undefined;
+        }
+      } else {
+        take(0);
+      }
+    });
     watch(() => st.keyMode !== '' || covered.value, hold => {
       if (p.store.activePaneId.value === p.paneId) void pty.holdKeys(p.paneId, hold);
     }, { flush: 'sync' });
@@ -91,12 +124,13 @@ export const TerminalPane = defineComponent({
       const ports = m?.ports ?? [];
       const comfortable = st.prefs.paneStyle === 'comfortable';
       const durSec = m && m.lastCommandMs >= 1000 ? `${(m.lastCommandMs / 1000).toFixed(1)}s` : '';
-      const canDragPane = (p.split || p.floating) && !p.zoomed && Boolean(p.onHeaderDrag);
+      const canDragPane = !p.zoomed && Boolean(p.onHeaderDrag);
+      const showDragCue = canDragPane && st.prefs.interactionFeedback && (titleHover.value || titleDragging.value);
       const showMultiControls = p.split || p.floating || p.zoomed;
       const borderCls = p.floating ? 'border-1 border-line shadow-lg' : 'border-1 border-line';
       const headerCls = comfortable
-        ? 'row items-center justify-between gap-6 px-10 h-26 rounded-t-7 bg-panel'
-        : 'row items-center justify-between gap-6 px-10 h-26';
+        ? 'row items-center justify-between gap-6 pl-4 pr-10 h-26 rounded-t-7 bg-panel'
+        : 'row items-center justify-between gap-6 pl-4 pr-10 h-26';
 
       return (
         <ContextMenu items={menu()} class="col grow">
@@ -106,29 +140,42 @@ export const TerminalPane = defineComponent({
             onFileDragLeave={() => { dropOver.value = false; }}
             onFileDrop={ev => { dropOver.value = false; void p.store.dropFilesToPane(p.paneId, ev.paths); }}
           >
-            {/* Rex 风格内联窗格顶栏（左侧 >_ 标题与拖拽手柄，右侧分屏 / 悬浮 PiP / 缩放 / 关闭微型按钮） */}
+            {/* Rex 风格内联窗格顶栏（左侧紧凑标题拖拽胶囊 [✥ + 标题]，右侧分屏 / 悬浮 PiP / 缩放 / 关闭微型按钮） */}
             <View
               class={headerCls}
               onClick={() => { if (!active.value) p.store.focusPane(p.paneId); }}
             >
               <View
-                draggable={canDragPane}
-                onDrag={canDragPane ? (e: DragEvent) => p.onHeaderDrag?.(p.paneId, e) : undefined}
                 class="row items-center gap-6 grow"
                 style={{ width: 0 }}
               >
-                {comfortable ? (
-                  <View class={`w-7 h-7 rounded-4 ${m?.alive ? (stateDotClass(m.agentState) || (active.value ? 'bg-accent' : 'bg-muted')) : 'bg-muted'}`} />
-                ) : (
-                  <UiIcon
-                    name="terminal"
-                    size={12}
-                    class={m?.agentState === 'blocked' || m?.agentState === 'attention' ? 'text-warning' : active.value ? 'text-text' : 'text-muted'}
-                  />
-                )}
-                <Text class={`text-11 ${active.value ? 'bold text-text' : 'text-muted'} ellipsis max-w-220`}>
-                  {m?.title || basename(m?.cwd ?? '') || `终端 #${p.paneId}`}
-                </Text>
+                <View
+                  draggable={canDragPane}
+                  onMouseenter={() => { titleHover.value = true; }}
+                  onMouseleave={() => { titleHover.value = false; }}
+                  onDrag={canDragPane ? (e: DragEvent) => {
+                    if (e.phase === 0) titleDragging.value = true;
+                    else if (e.phase === 2 || e.phase === 3) titleDragging.value = false;
+                    p.onHeaderDrag?.(p.paneId, e);
+                  } : undefined}
+                  hoverClass={canDragPane && st.prefs.interactionFeedback ? 'bg-tabHover' : undefined}
+                  class={`row items-center gap-5 px-7 h-20 rounded-10 ${titleDragging.value && st.prefs.interactionFeedback ? 'bg-tabHover' : ''}`}
+                >
+                  {showDragCue ? (
+                    <UiIcon name="move" size={12} class="text-text" />
+                  ) : comfortable ? (
+                    <View class={`w-7 h-7 rounded-4 ${m?.alive ? (stateDotClass(m.agentState) || (active.value ? 'bg-accent' : 'bg-muted')) : 'bg-muted'}`} />
+                  ) : (
+                    <UiIcon
+                      name="terminal"
+                      size={12}
+                      class={m?.agentState === 'blocked' || m?.agentState === 'attention' ? 'text-warning' : active.value ? 'text-text' : 'text-muted'}
+                    />
+                  )}
+                  <Text class={`text-11 ${showDragCue || active.value ? 'bold text-text' : 'text-muted'} ellipsis max-w-220`}>
+                    {m?.title || basename(m?.cwd ?? '') || `终端 #${p.paneId}`}
+                  </Text>
+                </View>
                 {comfortable && m?.gitBranch ? (
                   <Text class="text-10 mono text-muted ellipsis max-w-120">{m.gitBranch}</Text>
                 ) : null}

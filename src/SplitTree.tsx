@@ -556,7 +556,7 @@ export const SplitTree = defineComponent({
                   zIndex: box.zIndex,
                 }}
               >
-                {box.paneId < 0 ? (
+                {box.paneId < 0 && p.store.state.previews[box.paneId] ? (
                   <PreviewPane
                     key={`prev-${box.paneId}`}
                     paneId={box.paneId}
@@ -569,7 +569,7 @@ export const SplitTree = defineComponent({
                     onHeaderDrag={onHeaderDrag}
                     onResizeDrag={onResizeDrag}
                   />
-                ) : (
+                ) : box.paneId > 0 ? (
                   <TerminalPane
                     key={`pane-${box.paneId}`}
                     paneId={box.paneId}
@@ -582,6 +582,8 @@ export const SplitTree = defineComponent({
                     onHeaderDrag={onHeaderDrag}
                     onResizeDrag={onResizeDrag}
                   />
+                ) : (
+                  <View class="col grow rounded-8 bg-field" />
                 )}
               </View>,
               [[vShow as any, paneShown]],
@@ -591,7 +593,6 @@ export const SplitTree = defineComponent({
           {gutters.map(g => (
             <View
               key={g.id}
-              draggable
               role="splitter"
               ariaLabel={g.direction === 'horizontal' ? '左右分栏器' : '上下分栏器'}
               class="absolute rounded-2"

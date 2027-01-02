@@ -230,6 +230,7 @@ function installSkillsToAgents() {
 <template>
   <Dialog
     :open="props.open"
+    :auto-focus="false"
     title="Kex 偏好设置与主题工坊"
     description="定制终端字体、窗格形态、配色主题、长耗时命令通知、快捷键点击录制与 rex 智能体控制面"
     :width="700"
@@ -323,6 +324,11 @@ function installSkillsToAgents() {
                   :model-value="props.store.state.prefs.smoothScroll"
                   label="触控板亚行像素级平滑回滚"
                   @update:model-value="v => props.store.setSmoothScroll(v)"
+                />
+                <Switch
+                  :model-value="props.store.state.prefs.interactionFeedback"
+                  label="界面默认悬停胶囊与拖拽抓手反馈"
+                  @update:model-value="v => props.store.setInteraction(v)"
                 />
               </View>
             </View>
