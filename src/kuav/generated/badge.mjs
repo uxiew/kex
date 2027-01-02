@@ -2,7 +2,7 @@
 import {
   allocNodeSpan, computed, createBlueprintHandle, createEffectScope, createStyleTableRuntime,
   effect, f32Bits, inject, kBatch, KUAW_ROOT, listenKuawNode, mountBlueprint,
-  bindAria, bindStates, bindStyle, bindText, liveRoots, mountConditionalBlock, mountForBlock, provide, releaseNodeSpan, setAria, setKuawInputValue,
+  axKey, bindValue, liveRoots, mountConditionalBlock, mountForBlock, provide, releaseNodeSpan, sendAria, setKuawInputValue, unlisten,
   shallowRef, syncKuawOverlay, withPropDefaults,
 } from "./runtime.mjs";
 
@@ -48,50 +48,41 @@ __scope.run(() => {
   if (!__BP_0) __BP_0 = createBlueprintHandle([[0, 0, __ST_0.sid(0) | 0, 0, ""]]);
   const __b0 = mountBlueprint(__BP_0, parentId, anchorId);
   __roots.push(__b0);
-  __disposers.push(() => { kBatch.op(5, __b0); releaseNodeSpan(__b0, 1); });
+  __disposers.push(__q => { __q || kBatch.op(5, __b0); releaseNodeSpan(__b0, 1); });
   const __out1 = __slots["default"] ? __slots["default"](__b0, 0, {}) : { rootIds: [], dispose() {} };
-  __disposers.push(() => __out1.dispose());
+  __disposers.push(() => __out1.dispose(true));
   const __if7 = mountConditionalBlock(__b0, 0, () => Boolean(hasPayload.value), (__p, __a) => {
 const __roots = [];
 const __disposers = [];
-const __scope = createEffectScope();
-__scope.run(() => {
   if (!__BP_1) __BP_1 = createBlueprintHandle([[0, 0, __ST_0.sid(1) | 0, 0, ""]]);
   const __b2 = mountBlueprint(__BP_1, __p, __a);
   __roots.push(__b2);
-  __disposers.push(() => { kBatch.op(5, __b2); releaseNodeSpan(__b2, 1); });
-  bindStyle(__b2, () => __ST_0.variantSid(0, (((props.type === 'hidden' || !visible.value ? 1 : 0) | (props.type === 'dot' || props.dot ? 2 : 0) | (props.type === 'success' ? 4 : 0) | (props.type === 'info' ? 8 : 0) | (props.type === 'warning' ? 16 : 0) | (props.type === 'default' ? 32 : 0))) | 0) | 0);
+  __disposers.push(__q => { __q || kBatch.op(5, __b2); releaseNodeSpan(__b2, 1); });
+  __disposers.push(bindValue(() => __ST_0.variantSid(0, (((props.type === 'hidden' || !visible.value ? 1 : 0) | (props.type === 'dot' || props.dot ? 2 : 0) | (props.type === 'success' ? 4 : 0) | (props.type === 'info' ? 8 : 0) | (props.type === 'warning' ? 16 : 0) | (props.type === 'default' ? 32 : 0))) | 0) | 0, __t => { kBatch.op(2, __b2, __t); }));
   const __if4 = mountConditionalBlock(__b2, 0, () => Boolean(props.processing && visible.value), (__p, __a) => {
 const __roots = [];
 const __disposers = [];
-const __scope = createEffectScope();
-__scope.run(() => {
   if (!__BP_2) __BP_2 = createBlueprintHandle([[0, 0, __ST_0.sid(2) | 0, 0, ""]]);
   const __b3 = mountBlueprint(__BP_2, __p, __a);
   __roots.push(__b3);
-  __disposers.push(() => { kBatch.op(5, __b3); releaseNodeSpan(__b3, 1); });
-});
-return { get rootIds() { return liveRoots(__roots); }, dispose() { __scope.stop(); for (let i = __disposers.length - 1; i >= 0; i--) __disposers[i](); } };
+  __disposers.push(__q => { __q || kBatch.op(5, __b3); releaseNodeSpan(__b3, 1); });
+return { get rootIds() { return liveRoots(__roots); }, dispose(__q) { for (let i = __disposers.length - 1; i >= 0; i--) __disposers[i](__q); } };
   });
-  __disposers.push(() => __if4.dispose());
+  __disposers.push(() => __if4.dispose(true));
   const __if6 = mountConditionalBlock(__b2, 0, () => Boolean(!props.dot), (__p, __a) => {
 const __roots = [];
 const __disposers = [];
-const __scope = createEffectScope();
-__scope.run(() => {
   if (!__BP_3) __BP_3 = createBlueprintHandle([[1, 0, __ST_0.sid(3) | 0, 0, ""]]);
   const __b5 = mountBlueprint(__BP_3, __p, __a);
   __roots.push(__b5);
-  __disposers.push(() => { kBatch.op(5, __b5); releaseNodeSpan(__b5, 1); });
-  bindText(__b5, () => [display.value].join(''));
-});
-return { get rootIds() { return liveRoots(__roots); }, dispose() { __scope.stop(); for (let i = __disposers.length - 1; i >= 0; i--) __disposers[i](); } };
+  __disposers.push(__q => { __q || kBatch.op(5, __b5); releaseNodeSpan(__b5, 1); });
+  __disposers.push(bindValue(() => [display.value].join(''), __t => { kBatch.text(__b5, __t); }));
+return { get rootIds() { return liveRoots(__roots); }, dispose(__q) { for (let i = __disposers.length - 1; i >= 0; i--) __disposers[i](__q); } };
   });
-  __disposers.push(() => __if6.dispose());
-});
-return { get rootIds() { return liveRoots(__roots); }, dispose() { __scope.stop(); for (let i = __disposers.length - 1; i >= 0; i--) __disposers[i](); } };
+  __disposers.push(() => __if6.dispose(true));
+return { get rootIds() { return liveRoots(__roots); }, dispose(__q) { for (let i = __disposers.length - 1; i >= 0; i--) __disposers[i](__q); } };
   });
-  __disposers.push(() => __if7.dispose());
+  __disposers.push(() => __if7.dispose(true));
 });
-return { get rootIds() { return liveRoots(__roots); }, dispose() { __scope.stop(); for (let i = __disposers.length - 1; i >= 0; i--) __disposers[i](); } };
+return { get rootIds() { return liveRoots(__roots); }, dispose(__q) { __scope.stop(); for (let i = __disposers.length - 1; i >= 0; i--) __disposers[i](__q); } };
 }

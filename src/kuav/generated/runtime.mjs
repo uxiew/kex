@@ -517,7 +517,6 @@ var eb;
 var nextId = 100;
 var pools = [];
 var nextBp = 0;
-var owned = /* @__PURE__ */ new Set();
 var ls = /* @__PURE__ */ new Map();
 function grow(min) {
   let n = buf.byteLength;
@@ -570,14 +569,12 @@ var kBatch = {
   words: (o, a) => eb ? eb.words(o, a) : write(o, a),
   commit: () => eb ? eb.commit() : flush2()
 };
-var allocNodeSpan = (s = 1) => {
-  const id = ext ? ext.alloc(s) : pools[s]?.pop() ?? (nextId += s) - s;
-  for (let i = 0; i < s; i++) owned.add(id + i);
-  return id;
-};
+var allocNodeSpan = (s = 1) => ext ? ext.alloc(s) : pools[s]?.pop() ?? (nextId += s) - s;
 var releaseNodeSpan = (id, s = 1) => {
-  for (let i = 0; i < s; i++) owned.delete(id + i), ls.delete(id + i);
   ext ? ext.release(id, s) : (pools[s] ??= []).push(id);
+};
+var unlisten = (id) => {
+  ls.delete(id);
 };
 var withPropDefaults = (raw, defs) => new Proxy(raw, { get: (t, k) => t[k] !== void 0 ? t[k] : defs[k] });
 function signal2(v) {
@@ -602,37 +599,16 @@ var computed2 = (g) => {
     return c();
   } };
 };
-var bindText = (id, get) => {
+var bindValue = (get, send) => {
   let last;
-  effect(() => {
-    const s = get();
-    if (s !== last) kBatch.text(id, last = s);
-  });
-};
-var bindStyle = (id, get) => {
-  let last;
-  effect(() => {
-    const s = get();
-    if (s !== last) kBatch.op(2, id, last = s);
-  });
-};
-var bindStates = (id, get) => {
-  let last;
-  effect(() => {
-    const s = get();
-    if (s !== last) kBatch.op(16, id, last = s);
+  return effect(() => {
+    const v = get();
+    if (v !== last) send(last = v);
   });
 };
 var AX = { none: 1, presentation: 1, text: 2, button: 3, input: 4, textbox: 4, image: 5, img: 5, splitter: 6, separator: 6 };
-var truthy = (v) => v === true || v === "" || v === "true";
-var setAria = (id, role, label, hidden) => kBatch.words(20, [id, truthy(hidden) ? 1 : AX[String(role ?? "")] ?? 0, label == null ? "" : String(label)]);
-var bindAria = (id, role, label, hidden) => {
-  let last;
-  effect(() => {
-    const r = role(), l = label(), h = hidden(), key = `${r}|${h}|${l}`;
-    if (key !== last) last = key, setAria(id, r, l, h);
-  });
-};
+var axKey = (role, label, hidden) => `${hidden === true || hidden === "" || hidden === "true" ? 1 : AX[String(role ?? "")] ?? 0}${label == null ? "" : String(label)}`;
+var sendAria = (id, key) => kBatch.words(20, [id, +key[0], key.slice(1)]);
 var ctx = { __proto__: null };
 var inCtx = (c, f) => {
   const p = ctx;
@@ -653,7 +629,7 @@ var detached = (f) => {
 };
 var fx = (f) => {
   const s = ctx;
-  effect(() => inCtx(s, f));
+  return effect(() => inCtx(s, f));
 };
 var provide = (k, v) => {
   ctx[k] = v;
@@ -781,8 +757,7 @@ function hookHost() {
     if (k === 13 && txt === "Escape" && ovs.length) return ovs.at(-1)[1]?.();
     const r = ls.get(id);
     if (k === 1) {
-      for (let p = id, fn; p > 0 && id - p < 256 && (!ext || owned.has(p)); p--)
-        if (fn = ls.get(p)?.press) return fn({ type: "press" });
+      if (r?.press) return r.press({ type: "press" });
     } else if (k === 2 && r) return r.q = q, r.t = txt, r.input?.({ value: txt });
     else if (k === 13 && r && txt === "Enter") return r.submit?.({ value: r.t });
     else if (k === 7 && r?.contextMenu) {
@@ -816,27 +791,26 @@ function mkBlk(p, a, run2) {
   const mk = allocNodeSpan();
   kBatch.op(1, mk, 0, HIDE);
   kBatch.op(3, p, mk, a);
-  let inner;
-  const stop = effectScope(() => inner = run2(mk));
+  const inner = detached(() => run2(mk));
   return {
     get rootIds() {
       return [...inner.roots(), mk];
     },
-    dispose: () => (stop(), inner.clean(), kBatch.op(5, mk), releaseNodeSpan(mk))
+    dispose: (inside) => (inner.stop(), inner.clean(inside), inside || kBatch.op(5, mk), releaseNodeSpan(mk))
   };
 }
 var mountConditionalBlock = (p, a, cond, pos2, neg) => mkBlk(p, a, (mk) => {
   let br = null;
   let cur = null;
-  fx(() => {
+  const stop = fx(() => {
     const v = !!cond();
     if (v !== br) detached(() => (br = v, cur?.dispose(), cur = v ? pos2(p, mk) : neg ? neg(p, mk) : null));
   });
-  return { roots: () => cur?.rootIds ?? [], clean: () => cur?.dispose() };
+  return { stop, roots: () => cur?.rootIds ?? [], clean: (inside) => cur?.dispose(inside) };
 });
 var mountForBlock = (p, a, list, keyFn, row) => mkBlk(p, a, (mk) => {
   let map = /* @__PURE__ */ new Map(), order = [];
-  fx(() => {
+  const stop = fx(() => {
     const arr = list() ?? [];
     detached(() => {
       const n = arr.length, next = /* @__PURE__ */ new Map(), keys = new Array(n), rows = new Array(n);
@@ -862,7 +836,7 @@ var mountForBlock = (p, a, list, keyFn, row) => mkBlk(p, a, (mk) => {
       order = rows;
     });
   });
-  return { roots: () => order.flatMap((r) => r.blk.rootIds), clean: () => order.forEach((r) => r.blk.dispose()) };
+  return { stop, roots: () => order.flatMap((r) => r.blk.rootIds), clean: (inside) => order.forEach((r) => r.blk.dispose(inside)) };
 });
 function connectKuawRuntimeBridge(b) {
   ext = b;
@@ -872,10 +846,8 @@ function connectKuawRuntimeBridge(b) {
 export {
   KUAW_ROOT,
   allocNodeSpan,
-  bindAria,
-  bindStates,
-  bindStyle,
-  bindText,
+  axKey,
+  bindValue,
   computed2 as computed,
   connectKuawRuntimeBridge,
   createBlueprintHandle,
@@ -898,11 +870,12 @@ export {
   ref,
   releaseNodeSpan,
   retheme,
-  setAria,
+  sendAria,
   setKuavTheme,
   setKuawInputValue,
   shallowRef,
   signal2 as signal,
   syncKuawOverlay,
+  unlisten,
   withPropDefaults
 };

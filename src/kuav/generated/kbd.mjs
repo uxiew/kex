@@ -2,7 +2,7 @@
 import {
   allocNodeSpan, computed, createBlueprintHandle, createEffectScope, createStyleTableRuntime,
   effect, f32Bits, inject, kBatch, KUAW_ROOT, listenKuawNode, mountBlueprint,
-  bindAria, bindStates, bindStyle, bindText, liveRoots, mountConditionalBlock, mountForBlock, provide, releaseNodeSpan, setAria, setKuawInputValue,
+  axKey, bindValue, liveRoots, mountConditionalBlock, mountForBlock, provide, releaseNodeSpan, sendAria, setKuawInputValue, unlisten,
   shallowRef, syncKuawOverlay, withPropDefaults,
 } from "./runtime.mjs";
 
@@ -23,9 +23,9 @@ __scope.run(() => {
   if (!__BP_0) __BP_0 = createBlueprintHandle([[0, 0, __ST_0.sid(0) | 0, 0, ""], [1, 0, __ST_0.sid(1) | 0, 0, ""]]);
   const __b0 = mountBlueprint(__BP_0, parentId, anchorId);
   __roots.push(__b0);
-  __disposers.push(() => { kBatch.op(5, __b0); releaseNodeSpan(__b0, 2); });
-  bindStyle(__b0, () => __ST_0.variantSid(0, ((props.size === 'medium' ? 1 : 0)) | 0) | 0);
-  bindText((__b0 + 1), () => [props.shortcut].join(''));
+  __disposers.push(__q => { __q || kBatch.op(5, __b0); releaseNodeSpan(__b0, 2); });
+  bindValue(() => __ST_0.variantSid(0, ((props.size === 'medium' ? 1 : 0)) | 0) | 0, __t => { kBatch.op(2, __b0, __t); });
+  bindValue(() => [props.shortcut].join(''), __t => { kBatch.text((__b0 + 1), __t); });
 });
-return { get rootIds() { return liveRoots(__roots); }, dispose() { __scope.stop(); for (let i = __disposers.length - 1; i >= 0; i--) __disposers[i](); } };
+return { get rootIds() { return liveRoots(__roots); }, dispose(__q) { __scope.stop(); for (let i = __disposers.length - 1; i >= 0; i--) __disposers[i](__q); } };
 }
