@@ -21,6 +21,8 @@ if (!existsSync(vueTscBin)) {
   throw new Error(`未找到 vue-tsc：${vueTscBin}`);
 }
 
+// @kuaw/ui 是单独的仓库，和 kuaw 并排放
+const uiRoot = process.env.KUAW_UI_DIR || join(tc.kuawRoot, '../kuaw-ui');
 const baseCfg = JSON.parse(readFileSync(join(PROJECT_ROOT, 'tsconfig.json'), 'utf8'));
 const paths = tc.mode === 'repo'
   ? {
@@ -32,8 +34,8 @@ const paths = tc.mode === 'repo'
       '@kuaw/vue/jsx-runtime': [join(tc.kuawRoot, 'packages/vue/src/jsx-runtime.ts')],
       '@kuaw/vue/jsx-dev-runtime': [join(tc.kuawRoot, 'packages/vue/src/jsx-runtime.ts')],
       '@kuaw/vue/hmr': [join(tc.kuawRoot, 'packages/vue/src/hmr.ts')],
-      '@kuaw/ui': [join(tc.kuawRoot, 'packages/ui/src/index.ts')],
-      '@kuaw/ui/*': [join(tc.kuawRoot, 'packages/ui/src/*.ts')],
+      '@kuaw/ui': [join(uiRoot, 'src/index.ts')],
+      '@kuaw/ui/*': [join(uiRoot, 'src/*.ts')],
       '@kuaw/updater': [join(tc.kuawRoot, 'packages/updater/src/index.ts')],
       '@kuaw/runtime': [join(tc.kuawRoot, 'packages/runtime/src/index.ts')],
       '*': [join(modulesPath, '*'), join(modulesPath, '@types/*')],
